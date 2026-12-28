@@ -1,0 +1,2853 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+local player = Players.LocalPlayer
+local mouse = player:GetMouse()
+local pgui = player:WaitForChild("PlayerGui")
+
+local env: any = (getfenv and getfenv()) or _G
+local function getGlobal(name: string): any
+    local v = env[name]
+    if v == nil and _G ~= env then v = _G[name] end
+    return v
+end
+local gethuiValue = getGlobal("gethui")
+local gethuiFn = type(gethuiValue) == "function" and gethuiValue or nil
+local getgenvValue = getGlobal("getgenv")
+local getgenvFn = type(getgenvValue) == "function" and getgenvValue or nil
+local fireValue = getGlobal("fireproximityprompt")
+local firePrompt = type(fireValue) == "function" and fireValue or nil
+local mouse1pressFn = getGlobal("mouse1press")
+if type(mouse1pressFn) ~= "function" then mouse1pressFn = nil end
+local mouse1releaseFn = getGlobal("mouse1release")
+if type(mouse1releaseFn) ~= "function" then mouse1releaseFn = nil end
+local vimValue = getGlobal("VirtualInputManager")
+if vimValue == nil or not pcall(function() return vimValue.SendMouseButtonEvent end) then
+    local okVim, vimService = pcall(function() return game:GetService("VirtualInputManager") end)
+    if okVim and vimService ~= nil then vimValue = vimService end
+end
+local shared = (getgenvFn and getgenvFn()) or _G
+local CLEANUP_KEY = "__ma4ikaRefactoredCleanup_v1"
+if type(shared[CLEANUP_KEY]) == "function" then pcall(shared[CLEANUP_KEY]) end
+
+-- ========== CONFIG (map-specific settings) ==========
+local CONFIG = {
+    menuKey = Enum.KeyCode.K,
+    debugKey = Enum.KeyCode.J,
+    espColors = {
+        Color3.fromRGB(0, 255, 100), Color3.fromRGB(255, 60, 60),
+        Color3.fromRGB(60, 140, 255), Color3.fromRGB(255, 220, 50),
+        Color3.fromRGB(180, 80, 255), Color3.fromRGB(0, 220, 220),
+    },
+    treeColors = {
+        Color3.fromRGB(40, 200, 80), Color3.fromRGB(0, 255, 150),
+        Color3.fromRGB(100, 255, 100), Color3.fromRGB(255, 180, 0),
+        Color3.fromRGB(0, 200, 255), Color3.fromRGB(180, 100, 255),
+    },
+    cookieColor = Color3.fromRGB(255, 180, 60),
+    candyNames = {
+        ["BloxRoll"] = true, ["BloxyDrops"] = true, ["Chocoblox"] = true,
+        ["DarkOrangeCandy1"] = true, ["DarkOrangeCandy2"] = true,
+        ["DarkOrangeCandy3"] = true, ["DarkOrangeCandy4"] = true,
+        ["MrBloxBar"] = true, ["OrangeCandy1"] = true, ["OrangeCandy2"] = true,
+        ["OrangeCandy3"] = true, ["OrangeCandy4"] = true, ["Burst"] = true,
+    },
+    treeNames = { ["DOOR 1 NEW"] = true, ["DoorTreeTemplate"] = true },
+    treePattern = "DOOR", -- set to "" to match exact names only
+    cookieName = "Cookie2",
+    autoCandyRadius = 500,
+    autoCandyInterval = 0.2,
+    instantERadius = 20,
+    instantEInterval = 0.15,
+    -- AutoFish (TSB lake)
+    autoFishCastCooldown = 1.0,
+    autoFishCastTimeout = 3.0, -- ждём реакцию на промпт (стержень / каст)
+    autoFishRadius = 20, -- единый радиус вокруг игрока: поклёвка, промпт и мини-игра работают только внутри него
+    autoFishHookTimeout = 4.0, -- ждём старт мини-игры после клика по поклёвке
+    autoFishHookRetry = 1.0, -- повторный клик, если мини-игра не открылась
+    autoFishClickHold = 0.06, -- длительность нажатия LMB при поклёвке (короткий клик, не удержание)
+    autoFishControlDelay = 0.15, -- пауза после открытия мини-игры перед управлением
+    autoFishResolveTimeout = 1.2, -- ждём Present после закрытия мини-игры
+    autoFishSettleTime = 0.35, -- пауза после раунда перед новым забросом
+    autoFishWaitTimeout = 45, -- максимум ждём поклёвку, потом пробуем перезабросить
+    autoFishKp = 4,
+    autoFishKd = 2,
+    autoFishDeadband = 0.15,
+    autoFishVelWindow = 0.12,
+    autoFishDebug = true,
+    autoFishTeleportOnStart = true, -- при включении AutoFish сразу телепортировать на точку (true/false)
+    enableTeleportForAutoFish = true, -- флаг: включать телепорт в AutoFish (можно отключить, если прерывает)
+
+    autoFishTeleportOnCatch = false, -- после успешной поимки перекидывать на точку рыбалки (по умолчанию выкл)
+    autoFishLockOnSpot = true, -- фиксировать персонажа на точке до отключения AutoFish
+    autoFishSpots = {
+        Vector3.new(400.8, 439.2, 175.6),
+        Vector3.new(345.7, 443.9, 152.0),
+        Vector3.new(330.6, 439.2, 197.3),
+    },
+    orbitSpeed = 2,
+    orbitHeight = 2,
+    flingTime = 4,
+    pruneInterval = 5,
+    -- Anti-AFK Protection (активный, работает и во время AutoFish)
+    antiAfkEnabled = true, -- включать Anti-AFK
+    antiAfkInterval = 30, -- интервал в секундах между действиями (5..300)
+    antiAfkMoveDuration = 0.5, -- длительность удержания клавиши (0.1..3.0)
+}
+local Settings = { speed = 80, flySpeed = 160, orbitRadius = 12, playerName = "" }
+-- ========== RUNTIME / CONNECTIONS ==========
+local alive = true
+local Connections = {}
+local function track(conn)
+    if conn then Connections[#Connections + 1] = conn end
+    return conn
+end
+local function disconnectAll()
+    for i = #Connections, 1, -1 do
+        pcall(function() Connections[i]:Disconnect() end)
+        Connections[i] = nil
+    end
+end
+local function safeCall(fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok then warn("ma4ika:", err) end
+    return ok
+end
+local function darken(c, f)
+    f = f or 0.45
+    return Color3.new(math.clamp(c.R * f, 0, 1), math.clamp(c.G * f, 0, 1), math.clamp(c.B * f, 0, 1))
+end
+
+local refreshToggleUI: (string) -> () = function(_featureName: string) end
+local updateBindLabels: () -> () = function() end
+local setFeature
+local applyPlayerESP
+
+local char, hum, root, baseWalkSpeed
+local bv, bg, flingSpin, animatorConn, orbitTarget
+local noclipActive = false
+local Features = {}
+local registry = { trees = {}, candies = {}, cookies = {}, prompts = {} }
+local trackedObjects, trackedConns = {}, {}
+
+local function findPlayer(name)
+    if not name or name == "" then return nil end
+    local needle = string.lower(name)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= player and (string.find(string.lower(plr.Name), needle, 1, true)
+            or (plr.DisplayName and string.find(string.lower(plr.DisplayName), needle, 1, true))) then
+            return plr
+        end
+    end
+    return nil
+end
+
+local function lockPose(on)
+    if animatorConn then
+        pcall(function() animatorConn:Disconnect() end)
+        animatorConn = nil
+    end
+    if not on or not hum then return end
+    local animator = hum:FindFirstChildOfClass("Animator")
+    if not animator then return end
+    for _, trackObj in ipairs(animator:GetPlayingAnimationTracks()) do
+        pcall(function() trackObj:Stop() end)
+    end
+    animatorConn = animator.AnimationPlayed:Connect(function(trackObj)
+        pcall(function() trackObj:Stop() end)
+    end)
+end
+local function refreshNoclip()
+    if not noclipActive or not char then return end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then part.CanCollide = false end
+    end
+end
+local function setNoclip(state)
+    noclipActive = state
+    if not char then return end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then part.CanCollide = not state end
+    end
+end
+
+local function stopFling()
+    if flingSpin then
+        pcall(function() flingSpin:Destroy() end)
+        flingSpin = nil
+    end
+    setNoclip(false)
+end
+
+local function doFling(target)
+    if not target or not root or not root.Parent then return false end
+    local targetChar = target.Character
+    local tr = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+    if not tr or not tr.Parent then return false end
+    if flingSpin then pcall(function() flingSpin:Destroy() end); flingSpin = nil end
+    root.CFrame = tr.CFrame * CFrame.new(0, 0, 2)
+    setNoclip(true)
+    local spin = Instance.new("BodyAngularVelocity")
+    spin.AngularVelocity = Vector3.new(0, 80, 0)
+    spin.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+    spin.P = 100000
+    spin.Parent = root
+    flingSpin = spin
+    task.delay(CONFIG.flingTime, function()
+        if alive and flingSpin == spin then stopFling() end
+    end)
+    return true
+end
+
+local function startFlyResources()
+    if not char or not hum or not root or not root.Parent then return false end
+    if Features.Follow.enabled then setFeature("Follow", false) end
+    if bv and bg then return true end
+    bv = Instance.new("BodyVelocity")
+    bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+    bv.Velocity = Vector3.zero
+    bv.Parent = root
+    bg = Instance.new("BodyGyro")
+    bg.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+    bg.P = 20000
+    bg.D = 500
+    bg.Parent = root
+    hum.PlatformStand = true
+    lockPose(true)
+    return true
+end
+
+local function stopFlyResources()
+    if bv then pcall(function() bv:Destroy() end); bv = nil end
+    if bg then pcall(function() bg:Destroy() end); bg = nil end
+    if not Features.Follow.enabled then
+        if hum then hum.PlatformStand = false end
+        lockPose(false)
+    end
+end
+
+local function startFollow()
+    if not char or not hum or not root or not root.Parent then return false end
+    local target = findPlayer(Settings.playerName)
+    if not target then return false end
+    if Features.Fly.enabled then setFeature("Fly", false) end
+    orbitTarget = target
+    hum.PlatformStand = true
+    lockPose(true)
+    return true
+end
+
+local function stopFollow()
+    orbitTarget = nil
+    if not Features.Fly.enabled then
+        if hum then hum.PlatformStand = false end
+        lockPose(false)
+    end
+end
+local function basePartOf(obj)
+    if obj:IsA("BasePart") then return obj end
+    if obj:IsA("Model") then return obj:FindFirstChildWhichIsA("BasePart", true) end
+    return nil
+end
+local function getPromptPart(prompt)
+    local parent = prompt.Parent
+    if parent and parent:IsA("BasePart") then return parent end
+    if parent and parent.FindFirstAncestorWhichIsA then
+        return parent:FindFirstAncestorWhichIsA("BasePart")
+    end
+    return nil
+end
+
+local espColorIndex, treeColorIndex = 1, 1
+local espColor, treeColor = CONFIG.espColors[1], CONFIG.treeColors[1]
+
+-- Player ESP
+local playerEspEntries, playerEspConns = {}, {}
+local function destroyPlayerEspEntry(plr)
+    local entry = playerEspEntries[plr]
+    if not entry then return end
+    if entry.h then pcall(function() entry.h:Destroy() end) end
+    if entry.bb then pcall(function() entry.bb:Destroy() end) end
+    playerEspEntries[plr] = nil
+end
+local function removePlayerESP(plr)
+    destroyPlayerEspEntry(plr)
+    local conn = playerEspConns[plr]
+    if conn then pcall(function() conn:Disconnect() end); playerEspConns[plr] = nil end
+end
+
+local function waitForCharacterAndDrawPlayerESP(plr, attempts)
+    if not alive or not Features.PlayerESP.enabled or plr == player then return end
+    if playerEspEntries[plr] then return end
+    local c = plr.Character
+    if not c or not c.Parent then return end
+    local hrp = c:FindFirstChild("HumanoidRootPart")
+    if not hrp then
+        attempts = attempts or 0
+        if attempts < 10 then
+            task.delay(0.2, function() waitForCharacterAndDrawPlayerESP(plr, attempts + 1) end)
+        end
+        return
+    end
+    local head = c:FindFirstChild("Head")
+    local h = Instance.new("Highlight")
+    h.FillColor = espColor
+    h.OutlineColor = darken(espColor)
+    h.FillTransparency = 0.65
+    h.Parent = c
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.new(0, 100, 0, 22)
+    bb.StudsOffset = Vector3.new(0, 2.8, 0)
+    bb.AlwaysOnTop = true
+    bb.Parent = head or hrp
+    local nl = Instance.new("TextLabel")
+    nl.Size = UDim2.new(1, 0, 1, 0)
+    nl.BackgroundTransparency = 1
+    nl.Text = plr.Name
+    nl.TextColor3 = Color3.new(1, 1, 1)
+    nl.Font = Enum.Font.GothamBold
+    nl.TextSize = 11
+    nl.Parent = bb
+    playerEspEntries[plr] = { h = h, bb = bb }
+end
+
+local function ensurePlayerCharConn(plr)
+    if plr == player or playerEspConns[plr] then return end
+    local conn = plr.CharacterAdded:Connect(function()
+        task.defer(function()
+            if not alive or not Features.PlayerESP.enabled then return end
+            destroyPlayerEspEntry(plr)
+            applyPlayerESP(plr)
+        end)
+    end)
+    playerEspConns[plr] = conn
+end
+
+applyPlayerESP = function(plr)
+    if plr == player or not Features.PlayerESP.enabled then return end
+    destroyPlayerEspEntry(plr)
+    ensurePlayerCharConn(plr)
+    waitForCharacterAndDrawPlayerESP(plr, 0)
+end
+
+local function clearPlayerESP()
+    local entries, conns = {}, {}
+    for plr in pairs(playerEspEntries) do entries[#entries + 1] = plr end
+    for plr in pairs(playerEspConns) do conns[#conns + 1] = plr end
+    for _, plr in ipairs(entries) do destroyPlayerEspEntry(plr) end
+    for _, plr in ipairs(conns) do removePlayerESP(plr) end
+end
+local function refreshPlayerESP()
+    clearPlayerESP()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= player then applyPlayerESP(plr) end
+    end
+end
+-- Object ESP (tree / candy / cookie)
+local treeESP, candyESP, cookieESP = {}, {}, {}
+
+local function destroyTreeESPEntry(obj)
+    local h = treeESP[obj]
+    if h then pcall(function() h:Destroy() end); treeESP[obj] = nil end
+end
+local function addTreeESP(obj)
+    if treeESP[obj] or not obj.Parent then return end
+    local h = Instance.new("Highlight")
+    h.FillColor = treeColor
+    h.OutlineColor = darken(treeColor)
+    h.FillTransparency = 0.6
+    h.Parent = obj
+    treeESP[obj] = h
+end
+local function clearTreeESP()
+    for _, h in pairs(treeESP) do pcall(function() h:Destroy() end) end
+    table.clear(treeESP)
+end
+local function refreshTreeESP()
+    clearTreeESP()
+    for obj in pairs(registry.trees) do
+        if obj.Parent then addTreeESP(obj) end
+    end
+end
+
+local function destroyCandyESPEntry(obj)
+    local entry = candyESP[obj]
+    if not entry then return end
+    if entry.h then pcall(function() entry.h:Destroy() end) end
+    if entry.bb then pcall(function() entry.bb:Destroy() end) end
+    candyESP[obj] = nil
+end
+local function addCandyESP(obj)
+    if candyESP[obj] or not obj.Parent then return end
+    local part = basePartOf(obj)
+    if not part then return end
+    local h = Instance.new("Highlight")
+    h.FillColor = Color3.fromRGB(255, 140, 40)
+    h.OutlineColor = darken(Color3.fromRGB(255, 140, 40))
+    h.FillTransparency = 0.6
+    h.Parent = obj
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.new(0, 120, 0, 24)
+    bb.StudsOffset = Vector3.new(0, 3, 0)
+    bb.AlwaysOnTop = true
+    bb.Parent = part
+    local nl = Instance.new("TextLabel")
+    nl.Size = UDim2.new(1, 0, 1, 0)
+    nl.BackgroundTransparency = 1
+    nl.Text = obj.Name
+    nl.TextColor3 = Color3.new(1, 1, 1)
+    nl.Font = Enum.Font.GothamBold
+    nl.TextSize = 12
+    nl.Parent = bb
+    candyESP[obj] = { h = h, bb = bb }
+end
+local function clearCandyESP()
+    for obj in pairs(candyESP) do destroyCandyESPEntry(obj) end
+    table.clear(candyESP)
+end
+local function refreshCandyESP()
+    clearCandyESP()
+    for obj in pairs(registry.candies) do
+        if obj.Parent then addCandyESP(obj) end
+    end
+end
+
+local function destroyCookieESPEntry(obj)
+    local entry = cookieESP[obj]
+    if not entry then return end
+    if entry.h then pcall(function() entry.h:Destroy() end) end
+    if entry.bb then pcall(function() entry.bb:Destroy() end) end
+    cookieESP[obj] = nil
+end
+local function addCookieESP(obj)
+    if cookieESP[obj] or not obj.Parent then return end
+    local part = basePartOf(obj)
+    if not part then return end
+    local h = Instance.new("Highlight")
+    h.FillColor = CONFIG.cookieColor
+    h.OutlineColor = darken(CONFIG.cookieColor, 0.5)
+    h.FillTransparency = 0.55
+    h.OutlineTransparency = 0
+    h.Parent = obj
+    local bb = Instance.new("BillboardGui")
+    bb.Size = UDim2.new(0, 110, 0, 24)
+    bb.StudsOffset = Vector3.new(0, 2.5, 0)
+    bb.AlwaysOnTop = true
+    bb.Parent = part
+    local nl = Instance.new("TextLabel")
+    nl.Size = UDim2.new(1, 0, 1, 0)
+    nl.BackgroundTransparency = 1
+    nl.Text = "🍪 Cookie"
+    nl.TextColor3 = Color3.fromRGB(255, 230, 150)
+    nl.Font = Enum.Font.GothamBold
+    nl.TextSize = 13
+    nl.TextStrokeTransparency = 0.4
+    nl.Parent = bb
+    cookieESP[obj] = { h = h, bb = bb }
+end
+local function clearCookieESP()
+    for obj in pairs(cookieESP) do destroyCookieESPEntry(obj) end
+    table.clear(cookieESP)
+end
+local function refreshCookieESP()
+    clearCookieESP()
+    for obj in pairs(registry.cookies) do
+        if obj.Parent then addCookieESP(obj) end
+    end
+end
+-- Cached object registry
+local function isTreeName(name)
+    if CONFIG.treeNames[name] then return true end
+    return CONFIG.treePattern ~= "" and string.find(name, CONFIG.treePattern, 1, true) ~= nil
+end
+local function isCandyName(name) return CONFIG.candyNames[name] == true end
+local function isCookieName(name) return name == CONFIG.cookieName end
+
+local function removeIndexedObject(obj)
+    if not trackedObjects[obj] and not registry.trees[obj] and not registry.candies[obj]
+        and not registry.cookies[obj] and not registry.prompts[obj] then
+        return
+    end
+    trackedObjects[obj] = nil
+    registry.trees[obj] = nil
+    registry.candies[obj] = nil
+    registry.cookies[obj] = nil
+    registry.prompts[obj] = nil
+    destroyTreeESPEntry(obj)
+    destroyCandyESPEntry(obj)
+    destroyCookieESPEntry(obj)
+    local conn = trackedConns[obj]
+    if conn then
+        trackedConns[obj] = nil
+        pcall(function() conn:Disconnect() end)
+    end
+end
+
+local function indexObject(obj)
+    if trackedObjects[obj] then return end
+    local matched = false
+    if obj:IsA("ProximityPrompt") then
+        registry.prompts[obj] = true
+        matched = true
+    elseif obj:IsA("BasePart") or obj:IsA("Model") then
+        local name = obj.Name
+        if isTreeName(name) then
+            registry.trees[obj] = true
+            if Features.TreeESP and Features.TreeESP.enabled then addTreeESP(obj) end
+            matched = true
+        end
+        if isCandyName(name) then
+            registry.candies[obj] = true
+            if Features.CandyESP and Features.CandyESP.enabled then addCandyESP(obj) end
+            matched = true
+        end
+        if isCookieName(name) then
+            registry.cookies[obj] = true
+            if Features.CookieESP and Features.CookieESP.enabled then addCookieESP(obj) end
+            matched = true
+        end
+    end
+    if matched then
+        trackedObjects[obj] = true
+        trackedConns[obj] = obj.Destroying:Connect(function()
+            removeIndexedObject(obj)
+        end)
+    end
+end
+
+local function pruneRegistry()
+    local dead = {}
+    for obj in pairs(trackedObjects) do
+        if not obj.Parent then dead[#dead + 1] = obj end
+    end
+    for _, obj in ipairs(dead) do removeIndexedObject(obj) end
+end
+
+local function scanWorkspace()
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if not alive then return end
+        indexObject(obj)
+    end
+end
+-- ========== AUTOFISH (TSB lake) ==========
+local function activatePrompt(prompt)
+    if prompt == nil then return false end
+    -- Multiplayer protection: блокируем только промпты, которые лежат внутри модели ДРУГОГО игрока.
+    -- (Раньше здесь блокировалась любая Model с именем не player.Name, из-за чего
+    --  промпт FishingSpot / другие объекты могли вообще не срабатывать.)
+    local cur: any = prompt.Parent
+    while cur ~= nil and cur ~= game do
+        if cur:IsA("Model") then
+            local owner = Players:FindFirstChild(cur.Name)
+            if owner ~= nil and owner ~= player then
+                return false
+            end
+        end
+        cur = cur.Parent
+    end
+    if firePrompt then
+        local ok = pcall(firePrompt, prompt)
+        if ok then return true end
+    end
+    task.spawn(function()
+        local oldHold, oldDist = prompt.HoldDuration, prompt.MaxActivationDistance
+        pcall(function()
+            prompt.HoldDuration = 0
+            prompt.MaxActivationDistance = 999
+            prompt:InputHoldBegin()
+        end)
+        task.wait(0.05)
+        pcall(function() prompt:InputHoldEnd() end)
+        pcall(function()
+            prompt.HoldDuration = oldHold
+            prompt.MaxActivationDistance = oldDist
+        end)
+    end)
+    return true
+end
+-- ========== AUTOFISH (rewritten from scratch) ==========
+local function fishLog(msg: string)
+    if CONFIG.autoFishDebug then print("[AutoFish] " .. msg) end
+end
+
+-- ---------- Input layer (legacy mouse1press or VirtualInputManager) ----------
+local fishInput = { down = false, backend = nil }
+local fishWindowFocused = true
+
+local function fishVimReady(): boolean
+    if not vimValue then return false end
+    local ok, fn = pcall(function() return vimValue.SendMouseButtonEvent end)
+    return ok and fn ~= nil
+end
+
+local function fishMouseAvailable(): boolean
+    return (mouse1pressFn ~= nil and mouse1releaseFn ~= nil) or fishVimReady()
+end
+
+local function sendFishVim(down: boolean): boolean
+    if not vimValue then return false end
+    local cam = Workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+    local x = vp.X > 0 and math.floor(vp.X * 0.5) or 400
+    local y = vp.Y > 0 and math.floor(vp.Y * 0.5) or 300
+    return pcall(function() vimValue:SendMouseButtonEvent(x, y, 0, down, game, 1) end)
+end
+
+local function releaseFishRaw(): boolean
+    local backend = fishInput.backend or (fishWindowFocused and "legacy" or "vim")
+    local sent = false
+    if backend == "vim" then
+        sent = sendFishVim(false)
+        if not sent and mouse1releaseFn then sent = pcall(mouse1releaseFn) end
+    else
+        if mouse1releaseFn then sent = pcall(mouse1releaseFn) end
+        if not sent then sent = sendFishVim(false) end
+    end
+    if sent then
+        fishInput.down = false
+        fishInput.backend = nil
+    end
+    return sent
+end
+
+local function sendFishMouse(down: boolean): boolean
+    if fishInput.down == down then return true end
+    if not down then return releaseFishRaw() end
+    local backend = fishWindowFocused and "legacy" or "vim"
+    if backend == "legacy" and not (mouse1pressFn and mouse1releaseFn) then backend = "vim" end
+    if backend == "vim" and not fishVimReady() then backend = "legacy" end
+    local sent = false
+    if backend == "vim" then
+        sent = sendFishVim(true)
+        if not sent and mouse1pressFn then
+            sent = pcall(mouse1pressFn)
+            if sent then backend = "legacy" end
+        end
+    elseif mouse1pressFn then
+        sent = pcall(mouse1pressFn)
+        if not sent and fishVimReady() then
+            sent = sendFishVim(true)
+            if sent then backend = "vim" end
+        end
+    end
+    if sent then
+        fishInput.down = true
+        fishInput.backend = backend
+    end
+    return sent
+end
+
+local function onFishWindowFocus(focused: boolean)
+    if fishWindowFocused == focused then return end
+    if fishInput.down then releaseFishRaw() end
+    fishWindowFocused = focused
+    fishLog(focused and "window focused" or "window unfocused -> VIM background input")
+end
+track(UIS.WindowFocused:Connect(function() onFishWindowFocus(true) end))
+track(UIS.WindowFocusReleased:Connect(function() onFishWindowFocus(false) end))
+
+-- ---------- World signal helpers ----------
+local function getFishingPrompt(): any
+    local map = Workspace:FindFirstChild("Map")
+    local xmas = map and map:FindFirstChild("Christmas")
+    local ice = xmas and xmas:FindFirstChild("ICE")
+    local spot = ice and ice:FindFirstChild("FishingSpot")
+    return spot and spot:FindFirstChild("FishingPrompt") or nil
+end
+
+local function getFishingFX(): any
+    local thrown = Workspace:FindFirstChild("Thrown")
+    return thrown and thrown:FindFirstChild("FishingFX") or nil
+end
+
+local function ownFishingRod(): any
+    local live = Workspace:FindFirstChild("Live")
+    local pf = live and live:FindFirstChild(player.Name)
+    return pf and pf:FindFirstChild("FishingRod") or nil
+end
+
+local function fishInstanceShown(obj: any): boolean
+    if obj == nil then return false end
+    local ok, shown = pcall(function()
+        if obj.Parent == nil then return false end
+        local cur = obj
+        while cur ~= nil and cur ~= game do
+            if cur:IsA("GuiObject") and not cur.Visible then return false end
+            if cur:IsA("LayerCollector") and not cur.Enabled then return false end
+            cur = cur.Parent
+        end
+        return true
+    end)
+    return ok and shown
+end
+
+local function fishFxHas(name: string): boolean
+    local fx = getFishingFX()
+    local obj = fx and fx:FindFirstChild(name)
+    if not obj then return false end
+    if obj:IsA("Model") or obj:IsA("Folder") then
+        for _, d in ipairs(obj:GetDescendants()) do
+            if (d:IsA("BasePart") or d:IsA("GuiObject") or d:IsA("LayerCollector"))
+                and fishInstanceShown(d) then
+                return true
+            end
+        end
+        return false
+    end
+    if obj:IsA("BasePart") and obj.Transparency >= 0.95 then return false end
+    return fishInstanceShown(obj)
+end
+
+local function fishPresentVisible(): boolean
+    return fishFxHas("Present")
+end
+
+local function fishBaitObj(): any
+    local fx = getFishingFX()
+    return fx and fx:FindFirstChild("Bait") or nil
+end
+
+local function getFishingMark(): any
+    local fx = getFishingFX()
+    return fx and fx:FindFirstChild("ExclamationMark") or nil
+end
+
+local function fishMarkPos(): Vector3?
+    local mark = getFishingMark()
+    if not mark then return nil end
+    if mark:IsA("BasePart") then return mark.Position end
+    if mark:IsA("Model") then
+        local primary = mark.PrimaryPart
+        if primary then return primary.Position end
+    end
+    local part = mark:FindFirstChildWhichIsA("BasePart", true)
+    return part and part.Position or nil
+end
+
+local function fishRefIsMine(ref: any): boolean
+    if ref == nil or ref == player then return true end
+    local charObj = player.Character
+    if charObj then
+        if ref == charObj or ref == charObj.Parent then return true end
+        local okDesc, isDesc = pcall(function() return ref:IsDescendantOf(charObj) end)
+        if okDesc and isDesc then return true end
+        local okPlr, isPlr = pcall(function() return ref == player or ref.Parent == player end)
+        if okPlr and isPlr then return true end
+    end
+    local okName, nm = pcall(function() return ref.Name end)
+    return okName and nm == player.Name
+end
+
+-- true = явно наш объект, false = явно чужой, nil = владелец не указан
+local function fishExplicitOwnerStatus(obj: any): boolean?
+    if obj == nil then return nil end
+    local ok, status = pcall(function()
+        for k, v in pairs(obj:GetAttributes()) do
+            local key = string.lower(tostring(k))
+            if key == "player" or key == "owner" or key == "username" or key == "character" then
+                if type(v) == "string" and v ~= "" then
+                    return v == player.Name or v == player.DisplayName
+                end
+            elseif key == "userid" or key == "playerid" or key == "ownerid" then
+                if type(v) == "number" then return v == player.UserId end
+            end
+        end
+        for _, d in ipairs(obj:GetDescendants()) do
+            if d:IsA("ObjectValue") and d.Value ~= nil then
+                local n = string.lower(d.Name)
+                if n == "player" or n == "owner" or n == "character" then
+                    return fishRefIsMine(d.Value)
+                end
+            end
+        end
+        if obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
+            if obj.Adornee ~= nil then return fishRefIsMine(obj.Adornee) end
+        end
+        return nil
+    end)
+    if ok then return status end
+    return nil
+end
+
+local function fishAncestorPlayerName(obj: any): string?
+    local cur = obj
+    while cur ~= nil and cur ~= game do
+        if cur:IsA("Model") then
+            local plr = Players:FindFirstChild(cur.Name)
+            if plr then return plr.Name end
+        end
+        cur = cur.Parent
+    end
+    return nil
+end
+
+local function fishIsInsideWorkspace(obj: any): boolean
+    local cur = obj
+    while cur ~= nil and cur ~= game do
+        if cur == Workspace then return true end
+        cur = cur.Parent
+    end
+    return false
+end
+
+-- Единый радиус вокруг игрока: всё, что дальше CONFIG.autoFishRadius от нас, игнорируется.
+local function fishMePos(): Vector3?
+    local charObj: any = player.Character
+    if not charObj then return nil end
+    local part: any = charObj:FindFirstChild("HumanoidRootPart") or charObj:FindFirstChild("Head")
+    if not part then return nil end
+    return part.Position
+end
+
+local function fishWithinMyRadius(pos: Vector3?, radius: number?): boolean
+    if pos == nil then return false end
+    local me = fishMePos()
+    if not me then return false end
+    return (pos - me).Magnitude <= (radius or CONFIG.autoFishRadius)
+end
+
+-- Проверяем, что мини-игра рыбалки принадлежит именно нам (а не другому игроку).
+local function fishMinigameIsMine(gui: any): boolean
+    if gui == nil then return false end
+    -- 1. GUI лежит в НАШЕМ PlayerGui — это локальный интерфейс, он всегда наш.
+    --    (Проверки Adornee/атрибутов здесь применять нельзя: у своей мини-игры
+    --     Adornee может указывать на FishingSpot/камеру, и она ошибочно отбрасывалась.)
+    local okMine, mine = pcall(function() return gui:IsDescendantOf(pgui) end)
+    if okMine and mine then return true end
+
+    -- 2. GUI вне PlayerGui (например, BillboardGui в Workspace над игроком).
+    local explicit = fishExplicitOwnerStatus(gui)
+    if explicit == false then return false end
+    if explicit == true then return true end
+
+    if fishIsInsideWorkspace(gui) then
+        local ancPlayer = fishAncestorPlayerName(gui)
+        if ancPlayer and ancPlayer ~= player.Name then return false end
+        local charObj = player.Character
+        if not charObj then return false end
+        local okNear, near = pcall(function()
+            local rootPart: any = charObj:FindFirstChild("HumanoidRootPart") or charObj:FindFirstChild("Head")
+            if not rootPart then return false end
+            local part: any = gui:IsA("BasePart") and gui or gui:FindFirstChildWhichIsA("BasePart", true)
+            if not part and gui.Parent then
+                local parent: any = gui.Parent
+                part = parent:IsA("BasePart") and parent or parent:FindFirstChildWhichIsA("BasePart", true)
+            end
+            if not part then return false end
+            return fishWithinMyRadius(part.Position)
+        end)
+        return okNear and near
+    end
+
+    return false
+end
+
+local function fishPromptPos(prompt: any): Vector3?
+    if prompt == nil then return nil end
+    local parent: any = prompt.Parent
+    if parent == nil then return nil end
+    if parent:IsA("BasePart") then return parent.Position end
+    if parent.FindFirstAncestorWhichIsA then
+        local part: any = parent:FindFirstAncestorWhichIsA("BasePart")
+        if part then return part.Position end
+    end
+    return nil
+end
+
+local function fishBiteVisible(): boolean
+    -- Поклёвка ловится только если наш стержень в руках и ExclamationMark внутри радиуса вокруг нас.
+    local rod = ownFishingRod()
+    if not rod then return false end
+    local mark = getFishingMark()
+    if not mark then return false end
+    -- Если у ExclamationMark явно указан другой владелец — игнорируем чужую поклёвку.
+    if fishExplicitOwnerStatus(mark) == false then return false end
+    local markPos = fishMarkPos()
+    if not markPos then return false end
+    if not fishWithinMyRadius(markPos) then return false end
+    return true
+end
+
+local function fishPromptInfo(): (boolean, string, any)
+    local prompt = getFishingPrompt()
+    if prompt and prompt:IsA("ProximityPrompt") and prompt.Enabled then
+        -- Промпт рыбалки тоже должен быть внутри радиуса вокруг игрока.
+        local ppos = fishPromptPos(prompt)
+        if ppos ~= nil and not fishWithinMyRadius(ppos) then
+            return false, "", prompt
+        end
+        local action = prompt.ActionText
+        if type(action) ~= "string" then action = "" end
+        return true, action, prompt
+    end
+    return false, "", prompt
+end
+
+local function getFishingUI(): any
+    local gui = pgui:FindFirstChild("FishingMinigame")
+    if gui and fishInstanceShown(gui) and fishMinigameIsMine(gui) then return gui end
+    -- На случай, если мини-игра прикреплена к нашему персонажу (BillboardGui над головой).
+    local charObj = player.Character
+    if charObj then
+        for _, d in ipairs(charObj:GetDescendants()) do
+            if d.Name == "FishingMinigame" and fishInstanceShown(d) and fishMinigameIsMine(d) then
+                return d
+            end
+        end
+    end
+    return nil
+end
+
+-- ---------- Teleport / spot lock ----------
+local fishSpotIndex = 0
+local fishPendingStartTeleport = false
+local fishLockedRoot = nil
+local fishLockedSpot = nil
+
+local function releaseFishSpotLock()
+    local r = fishLockedRoot
+    fishLockedRoot = nil
+    fishLockedSpot = nil
+    if r then
+        pcall(function()
+            if r.Parent then r.Anchored = false end
+        end)
+    end
+end
+
+local function lockAtFishSpot(r, spot)
+    r.Anchored = false
+    r.CFrame = CFrame.new(spot)
+    pcall(function() r.AssemblyLinearVelocity = Vector3.zero end)
+    r.Anchored = true
+    fishLockedRoot = r
+    fishLockedSpot = spot
+end
+
+local function teleportToNextFishSpot(reason: string?)
+    local spots = CONFIG.autoFishSpots
+    if not spots or #spots == 0 then return false end
+    local r = root
+    if not (r and r.Parent) then return false end
+    local chosenIndex, chosenSpot = nil, nil
+    for step = 1, #spots do
+        local idx = (fishSpotIndex + step - 1) % #spots + 1
+        local spot = spots[idx]
+        if #spots == 1 or (spot - r.Position).Magnitude > 4 then
+            chosenIndex, chosenSpot = idx, spot
+            break
+        end
+    end
+    if not chosenSpot then
+        chosenIndex = fishSpotIndex % #spots + 1
+        chosenSpot = spots[chosenIndex]
+    end
+    fishSpotIndex = chosenIndex
+    if CONFIG.autoFishLockOnSpot then
+        lockAtFishSpot(r, chosenSpot)
+    else
+        r.CFrame = CFrame.new(chosenSpot)
+    end
+    fishLog(string.format("%s -> teleport to spot %d (%.1f, %.1f, %.1f)%s",
+        reason or "caught", chosenIndex, chosenSpot.X, chosenSpot.Y, chosenSpot.Z,
+        CONFIG.autoFishLockOnSpot and " [locked]" or ""))
+    return true
+end
+
+local function startAutoFishTeleport()
+    fishPendingStartTeleport = false
+    if not (root and root.Parent) then
+        fishPendingStartTeleport = true
+        return
+    end
+    fishSpotIndex = 0
+    if teleportToNextFishSpot("start") then
+        fishLog("AutoFish enabled -> teleported to fishing spot")
+    end
+end
+
+-- ---------- State machine ----------
+local AF = {
+    state = "ready", -- ready | casting | waiting | hooking | minigame
+    stateSince = 0,
+    lastCastAt = -math.huge,
+    lastAction = "",
+    castBait = nil,
+    cooldownUntil = 0,
+    promptSince = 0,
+    hookStartedAt = 0,
+    lastClickAt = 0,
+    hookClicks = 0,
+    clickToken = 0,
+    -- minigame
+    ui = nil, track = nil, fish = nil, hook = nil,
+    startedAt = 0,
+    samples = 0, overlaps = 0, toggles = 0,
+    presentSeen = false,
+    hist = {},
+    vh = 0, vf = 0,
+}
+
+local function afSetState(s: string, now: number)
+    AF.state = s
+    AF.stateSince = now
+end
+
+local function acquireFishUI(): boolean
+    local gui = getFishingUI()
+    if not gui then return false end
+    if AF.ui ~= gui then
+        AF.ui = gui
+        AF.track, AF.fish, AF.hook = nil, nil, nil
+    end
+    if not (AF.track and AF.track.Parent) then
+        local rootObj = gui:FindFirstChild("Root")
+        local bar = rootObj and rootObj:FindFirstChild("Bar")
+        AF.track = (bar and bar:FindFirstChild("Track")) or gui:FindFirstChild("Track", true)
+        AF.fish, AF.hook = nil, nil
+    end
+    local trackObj = AF.track
+    if not trackObj then return false end
+    if not (AF.fish and AF.fish.Parent and AF.hook and AF.hook.Parent) then
+        AF.fish = trackObj:FindFirstChild("Fish") or trackObj:FindFirstChild("Fish", true)
+        AF.hook = trackObj:FindFirstChild("Hook") or trackObj:FindFirstChild("Hook", true)
+    end
+    return AF.fish ~= nil and AF.hook ~= nil
+end
+
+local function stepMinigame(now: number)
+    if not acquireFishUI() then return end
+    local trackObj, fishObj, hookObj = AF.track, AF.fish, AF.hook
+    local tp, ts = trackObj.AbsolutePosition, trackObj.AbsoluteSize
+    if ts.Y <= 1 then return end
+    local fp, fs = fishObj.AbsolutePosition, fishObj.AbsoluteSize
+    local hp, hs = hookObj.AbsolutePosition, hookObj.AbsoluteSize
+
+    -- Normalized positions along the track (0 = top, 1 = bottom).
+    local fy = (fp.Y + fs.Y * 0.5 - tp.Y) / ts.Y
+    local hy = (hp.Y + hs.Y * 0.5 - tp.Y) / ts.Y
+    local fishHalf = (fs.Y * 0.5) / ts.Y
+    local hookHalf = (hs.Y * 0.5) / ts.Y
+    local err = hy - fy
+
+    if fishPresentVisible() then AF.presentSeen = true end
+
+    -- Velocity estimate: finite difference over a short sliding window.
+    local hist = AF.hist
+    hist[#hist + 1] = { t = now, hy = hy, fy = fy }
+    local win = math.max(CONFIG.autoFishVelWindow, 0.05)
+    while #hist > 2 and now - hist[1].t > win do
+        table.remove(hist, 1)
+    end
+    if #hist >= 2 then
+        local first, last = hist[1], hist[#hist]
+        local span = last.t - first.t
+        if span > 0.02 then
+            AF.vh = math.clamp((last.hy - first.hy) / span, -2.5, 2.5)
+            AF.vf = math.clamp((last.fy - first.fy) / span, -2.5, 2.5)
+        end
+    end
+
+    -- PD control: u > 0 means hook is below the fish -> hold LMB (hook moves up).
+    local u = err * CONFIG.autoFishKp + CONFIG.autoFishKd * (AF.vh - AF.vf)
+    local wantHold = fishInput.down
+    if u > CONFIG.autoFishDeadband then
+        wantHold = true
+    elseif u < -CONFIG.autoFishDeadband then
+        wantHold = false
+    end
+    if wantHold ~= fishInput.down and sendFishMouse(wantHold) then
+        AF.toggles += 1
+    end
+
+    AF.samples += 1
+    if math.abs(err) <= hookHalf + fishHalf then AF.overlaps += 1 end
+end
+
+local function beginMinigame(now: number)
+    AF.clickToken += 1
+    sendFishMouse(false)
+    afSetState("minigame", now)
+    AF.startedAt = now
+    AF.samples, AF.overlaps, AF.toggles = 0, 0, 0
+    AF.presentSeen = false
+    AF.hist = {}
+    AF.vh, AF.vf = 0, 0
+    AF.ui, AF.track, AF.fish, AF.hook = nil, nil, nil, nil
+    AF.hookStartedAt = 0
+    AF.hookClicks = 0
+    fishLog("minigame started")
+end
+
+local function finishMinigame(now: number)
+    sendFishMouse(false)
+    local dur = now - AF.startedAt
+    local ratio = AF.samples > 0 and AF.overlaps / AF.samples or 0
+    local success = AF.presentSeen or ratio >= 0.5
+    fishLog(string.format("minigame %s dur=%.2fs overlap=%d%% steps=%d toggles=%d present=%s",
+        success and "SUCCESS" or "FAIL", dur, math.floor(ratio * 100 + 0.5),
+        AF.samples, AF.toggles, tostring(AF.presentSeen)))
+    if success and CONFIG.autoFishTeleportOnCatch then
+        teleportToNextFishSpot("caught")
+    end
+    AF.cooldownUntil = now + CONFIG.autoFishSettleTime
+    afSetState("ready", now)
+    AF.hist = {}
+    AF.vh, AF.vf = 0, 0
+    AF.ui, AF.track, AF.fish, AF.hook = nil, nil, nil, nil
+    AF.samples, AF.overlaps, AF.toggles = 0, 0, 0
+    AF.presentSeen = false
+end
+
+local function afClickBite(now: number): boolean
+    sendFishMouse(false)
+    if not sendFishMouse(true) then return false end
+    AF.lastClickAt = now
+    AF.clickToken += 1
+    local token = AF.clickToken
+    task.delay(CONFIG.autoFishClickHold, function()
+        if not alive or token ~= AF.clickToken then return end
+        if AF.state == "hooking" and fishInput.down then
+            sendFishMouse(false)
+        end
+    end)
+    return true
+end
+
+local function startHook(now: number)
+    if not afClickBite(now) then
+        fishLog("bite detected but mouse input unavailable")
+        return
+    end
+    afSetState("hooking", now)
+    AF.hookStartedAt = now
+    AF.hookClicks = 1
+    fishLog("bite -> LMB click")
+end
+
+local function resetAutoFish()
+    AF.clickToken += 1
+    sendFishMouse(false)
+    releaseFishSpotLock()
+    fishPendingStartTeleport = false
+    AF.state = "ready"
+    AF.stateSince = 0
+    AF.lastCastAt = -math.huge
+    AF.lastAction = ""
+    AF.castBait = nil
+    AF.cooldownUntil = 0
+    AF.promptSince = 0
+    AF.hookStartedAt = 0
+    AF.lastClickAt = 0
+    AF.hookClicks = 0
+    AF.startedAt = 0
+    AF.samples, AF.overlaps, AF.toggles = 0, 0, 0
+    AF.presentSeen = false
+    AF.ui, AF.track, AF.fish, AF.hook = nil, nil, nil, nil
+    AF.hist = {}
+    AF.vh, AF.vf = 0, 0
+end
+
+local function updateAutoFish(now: number)
+    -- 1. Minigame panel has top priority, but only if it belongs to us.
+    local minigameUI = getFishingUI()
+    if minigameUI then
+        local mine = AF.state == "minigame" or AF.state == "hooking" or ownFishingRod() ~= nil
+        if mine then
+            if AF.state ~= "minigame" then
+                beginMinigame(now)
+            end
+            stepMinigame(now)
+        end
+        return
+    end
+    if AF.state == "minigame" then
+        finishMinigame(now)
+        return
+    end
+
+    local mark = fishBiteVisible()
+    local promptOn, action, prompt = fishPromptInfo()
+    local rod = ownFishingRod() ~= nil
+
+    -- 2. New bite -> click (unless we are already waiting for the minigame).
+    if mark and AF.state ~= "hooking" then
+        startHook(now)
+        return
+    end
+
+    -- 3. Already clicked on a bite, waiting for the minigame to open.
+    if AF.state == "hooking" then
+        if mark and AF.hookClicks < 2 and now - AF.lastClickAt >= CONFIG.autoFishHookRetry then
+            if afClickBite(now) then
+                AF.hookClicks += 1
+                fishLog("bite -> LMB retry")
+            end
+        end
+        if now - AF.hookStartedAt >= CONFIG.autoFishHookTimeout then
+            fishLog(string.format("hook timeout (clicks=%d rod=%s mark=%s)", AF.hookClicks, tostring(rod), tostring(mark)))
+            AF.cooldownUntil = now + CONFIG.autoFishSettleTime
+            afSetState("ready", now)
+        end
+        return
+    end
+
+    -- 4. Just pressed the fishing prompt; wait for the rod / cast to be accepted.
+    if AF.state == "casting" then
+        if rod and promptOn and action == "Cast" and AF.lastAction ~= "Cast" then
+            AF.lastCastAt = now
+            AF.lastAction = "Cast"
+            AF.castBait = fishBaitObj()
+            AF.stateSince = now
+            local fired = activatePrompt(prompt)
+            fishLog(string.format("cast prompt fired (action=Cast rod=true fired=%s)", tostring(fired)))
+            return
+        end
+        local bait = fishBaitObj()
+        local freshBait = bait ~= nil and bait ~= AF.castBait
+        if rod and (freshBait or not promptOn) then
+            AF.promptSince = 0
+            afSetState("waiting", now)
+            return
+        end
+        if now - AF.stateSince >= CONFIG.autoFishCastTimeout then
+            fishLog(string.format("cast timeout (rod=%s prompt=%s action=%s)",
+                tostring(rod), tostring(promptOn), tostring(action)))
+            AF.cooldownUntil = now + CONFIG.autoFishSettleTime
+            afSetState("ready", now)
+        end
+        return
+    end
+
+    -- 5. Cast confirmed; waiting for a bite.
+    if AF.state == "waiting" then
+        if not rod then
+            afSetState("ready", now)
+            return
+        end
+        if promptOn and action ~= "Cast" then
+            if AF.promptSince == 0 then AF.promptSince = now end
+            if now - AF.promptSince >= 0.8 then
+                afSetState("ready", now)
+            end
+            return
+        end
+        AF.promptSince = 0
+        if not fishBaitObj() and now - AF.stateSince >= CONFIG.autoFishWaitTimeout then
+            fishLog("wait timeout -> reset")
+            afSetState("ready", now)
+        end
+        return
+    end
+
+    -- 6. ready: press the prompt when possible.
+    if now < AF.cooldownUntil then return end
+    if not promptOn or not prompt then return end
+    if now - AF.lastCastAt < CONFIG.autoFishCastCooldown then return end
+    if not rod or action == "Cast" or now - AF.stateSince >= 0.8 then
+        AF.lastCastAt = now
+        AF.lastAction = action
+        AF.castBait = fishBaitObj()
+        afSetState("casting", now)
+        local fired = activatePrompt(prompt)
+        fishLog(string.format("cast prompt fired (action=%s rod=%s fired=%s)", action, tostring(rod), tostring(fired)))
+    end
+end
+-- ========== FEATURES ==========
+local function newFeature(label, apply)
+    return { label = label, enabled = false, bind = { key = nil, mode = "Toggle" }, apply = apply }
+end
+Features.Fly = newFeature("Fly", function(on)
+    if on then return startFlyResources() end
+    stopFlyResources()
+    return true
+end)
+Features.SpeedHack = newFeature("Speed Hack", function(on)
+    if not hum then return true end
+    if on then
+        if not Features.Fly.enabled and not Features.Follow.enabled then hum.WalkSpeed = Settings.speed end
+    else
+        hum.WalkSpeed = baseWalkSpeed or 16
+    end
+    return true
+end)
+Features.Follow = newFeature("Follow", function(on)
+    if on then return startFollow() end
+    stopFollow()
+    return true
+end)
+Features.PlayerESP = newFeature("Player ESP", function(on)
+    if on then refreshPlayerESP() else clearPlayerESP() end
+    return true
+end)
+Features.TreeESP = newFeature("Tree ESP", function(on)
+    if on then refreshTreeESP() else clearTreeESP() end
+    return true
+end)
+Features.CandyESP = newFeature("Candy ESP", function(on)
+    if on then refreshCandyESP() else clearCandyESP() end
+    return true
+end)
+Features.CookieESP = newFeature("Cookie ESP", function(on)
+    if on then refreshCookieESP() else clearCookieESP() end
+    return true
+end)
+Features.InstantE = newFeature("Auto Instant E", function() return true end)
+Features.AutoCandy = newFeature("Auto Candy", function() return true end)
+Features.AutoFishTeleport = newFeature("Auto Fish Teleport", function(on)
+    CONFIG.autoFishTeleportOnStart = on
+    CONFIG.autoFishTeleportOnCatch = on
+    return true
+end)
+Features.AutoFish = newFeature("Auto Fish", function(on)
+    if on then
+        if not fishMouseAvailable() then
+            warn("ma4ika: AutoFish требует mouse1press/mouse1release или VirtualInputManager")
+            resetAutoFish()
+            return false
+        end
+        resetAutoFish()
+        if CONFIG.autoFishTeleportOnStart and CONFIG.enableTeleportForAutoFish then
+            startAutoFishTeleport()
+        end
+    else
+        resetAutoFish()
+    end
+    return true
+end)
+
+Features.FishTeleportToggle = newFeature("Fish Teleport", function(on)
+    CONFIG.enableTeleportForAutoFish = on
+    if not on then
+        CONFIG.autoFishTeleportOnStart = false
+    end
+    return true
+end)
+
+setFeature = function(name, value)
+    local feature = Features[name]
+    if not feature then return end
+    if feature.enabled == value then
+        refreshToggleUI(name)
+        return
+    end
+    local previous = feature.enabled
+    feature.enabled = value
+    local ok = true
+    if feature.apply then
+        local success, result = pcall(feature.apply, value)
+        if not success then
+            warn("ma4ika feature error (" .. name .. "): " .. tostring(result))
+            ok = false
+        elseif result == false then
+            ok = false
+        end
+    end
+    if not ok then feature.enabled = previous end
+    refreshToggleUI(name)
+end
+
+local function bindCharacter(c)
+    local newHum = c:WaitForChild("Humanoid", 10) or c:FindFirstChildOfClass("Humanoid")
+    local newRoot = c:WaitForChild("HumanoidRootPart", 10) or c:FindFirstChild("HumanoidRootPart")
+    if not alive or player.Character ~= c then return false end
+    char, hum, root = c, newHum, newRoot
+    if hum then baseWalkSpeed = hum.WalkSpeed end
+    return true
+end
+do
+    local c = player.Character or player.CharacterAdded:Wait()
+    bindCharacter(c)
+end
+
+local function giveTeleportTool()
+    local tool = Instance.new("Tool")
+    tool.Name = "Teleport Tool"
+    tool.RequiresHandle = false
+    tool.Parent = player:FindFirstChildOfClass("Backpack") or player:WaitForChild("Backpack")
+    track(tool.Activated:Connect(function()
+        if root and root.Parent and mouse.Hit then
+            root.CFrame = CFrame.new(mouse.Hit.Position + Vector3.new(0, 3, 0))
+        end
+    end))
+end
+
+local function teleportToNearestTree()
+    if not root or not root.Parent then return end
+    local closest, dist = nil, math.huge
+    for obj in pairs(registry.trees) do
+        local part = basePartOf(obj)
+        if part and part.Parent then
+            local d = (part.Position - root.Position).Magnitude
+            if d < dist then dist = d; closest = part end
+        end
+    end
+    if closest then root.CFrame = closest.CFrame + Vector3.new(0, 5, 0) end
+end
+local function teleportToNearestCookie()
+    if not root or not root.Parent then return end
+    local closest, dist = nil, math.huge
+    for obj in pairs(registry.cookies) do
+        local part = basePartOf(obj)
+        if part and part.Parent then
+            local d = (part.Position - root.Position).Magnitude
+            if d < dist then dist = d; closest = part end
+        end
+    end
+    if closest then root.CFrame = closest.CFrame + Vector3.new(0, 3, 0) end
+end
+local function teleportToPos(x, y, z)
+    if root and root.Parent then root.CFrame = CFrame.new(x, y, z) end
+end
+
+-- ========== THEMES ==========
+local THEME_KEY = "__ma4ikaRefactoredTheme_v1"
+local THEME_LABELS = {
+    white = "Белая",
+    black = "Чёрная",
+    newyear = "Новогодняя",
+    neon = "Неон",
+    ocean = "Океан",
+    emerald = "Изумруд",
+    sunset = "Закат",
+    matrix = "Матрица",
+    ice = "Лёд",
+}
+local THEMES = {
+    white = {
+        bg = Color3.fromRGB(245, 247, 250),
+        panel = Color3.fromRGB(255, 255, 255),
+        btnBg = Color3.fromRGB(232, 236, 242),
+        inputBg = Color3.fromRGB(255, 255, 255),
+        mainAccent = Color3.fromRGB(225, 232, 240),
+        mainAccentDark = Color3.fromRGB(205, 215, 228),
+        border = Color3.fromRGB(170, 182, 200),
+        titleText = Color3.fromRGB(35, 45, 60),
+        rowText = Color3.fromRGB(30, 35, 45),
+        inputLabel = Color3.fromRGB(60, 75, 95),
+        sectionText = Color3.fromRGB(40, 90, 160),
+        btnText = Color3.fromRGB(30, 40, 55),
+        toggleOffBg = Color3.fromRGB(200, 208, 220),
+        toggleOnBg = Color3.fromRGB(60, 170, 110),
+        toggleText = Color3.fromRGB(255, 255, 255),
+        sliderBar = Color3.fromRGB(215, 222, 232),
+        sliderFill = Color3.fromRGB(70, 140, 220),
+        scrollbar = Color3.fromRGB(70, 140, 220),
+        inputText = Color3.fromRGB(25, 30, 40),
+        placeholder = Color3.fromRGB(145, 155, 170),
+        closeBg = Color3.fromRGB(205, 215, 228),
+        closeText = Color3.fromRGB(40, 50, 65),
+        dbgBg = Color3.fromRGB(248, 250, 253),
+        dbgBorder = Color3.fromRGB(90, 140, 210),
+        dbgAccent = Color3.fromRGB(210, 222, 238),
+        dbgTitle = Color3.fromRGB(30, 45, 70),
+        dbgCoordsBg = Color3.fromRGB(255, 255, 255),
+        dbgCoordsText = Color3.fromRGB(30, 60, 110),
+        dbgHint = Color3.fromRGB(90, 105, 125),
+        dbgCloseBg = Color3.fromRGB(200, 212, 228),
+        dbgCloseText = Color3.fromRGB(40, 55, 75),
+        themeBtnBg = Color3.fromRGB(225, 232, 242),
+        themeBtnActiveBg = Color3.fromRGB(60, 130, 210),
+        themeBtnText = Color3.fromRGB(40, 60, 90),
+        themeBtnActiveText = Color3.fromRGB(255, 255, 255),
+    },
+    black = {
+        bg = Color3.fromRGB(8, 8, 10),
+        panel = Color3.fromRGB(20, 20, 24),
+        btnBg = Color3.fromRGB(28, 28, 34),
+        inputBg = Color3.fromRGB(28, 28, 34),
+        mainAccent = Color3.fromRGB(30, 30, 38),
+        mainAccentDark = Color3.fromRGB(45, 45, 55),
+        border = Color3.fromRGB(120, 120, 135),
+        titleText = Color3.fromRGB(240, 240, 245),
+        rowText = Color3.fromRGB(230, 230, 235),
+        inputLabel = Color3.fromRGB(170, 170, 180),
+        sectionText = Color3.fromRGB(200, 200, 215),
+        btnText = Color3.fromRGB(235, 235, 240),
+        toggleOffBg = Color3.fromRGB(45, 45, 52),
+        toggleOnBg = Color3.fromRGB(90, 90, 105),
+        toggleText = Color3.fromRGB(255, 255, 255),
+        sliderBar = Color3.fromRGB(45, 45, 52),
+        sliderFill = Color3.fromRGB(190, 190, 205),
+        scrollbar = Color3.fromRGB(160, 160, 175),
+        inputText = Color3.fromRGB(240, 240, 245),
+        placeholder = Color3.fromRGB(110, 110, 125),
+        closeBg = Color3.fromRGB(45, 45, 55),
+        closeText = Color3.fromRGB(235, 235, 245),
+        dbgBg = Color3.fromRGB(5, 5, 8),
+        dbgBorder = Color3.fromRGB(130, 130, 150),
+        dbgAccent = Color3.fromRGB(30, 30, 38),
+        dbgTitle = Color3.fromRGB(240, 240, 250),
+        dbgCoordsBg = Color3.fromRGB(24, 24, 30),
+        dbgCoordsText = Color3.fromRGB(235, 235, 245),
+        dbgHint = Color3.fromRGB(140, 140, 155),
+        dbgCloseBg = Color3.fromRGB(40, 40, 48),
+        dbgCloseText = Color3.fromRGB(230, 230, 240),
+        themeBtnBg = Color3.fromRGB(30, 30, 36),
+        themeBtnActiveBg = Color3.fromRGB(100, 100, 120),
+        themeBtnText = Color3.fromRGB(200, 200, 215),
+        themeBtnActiveText = Color3.fromRGB(255, 255, 255),
+    },
+    newyear = {
+        bg = Color3.fromRGB(25, 15, 20),
+        panel = Color3.fromRGB(40, 22, 28),
+        btnBg = Color3.fromRGB(50, 28, 35),
+        inputBg = Color3.fromRGB(55, 30, 38),
+        mainAccent = Color3.fromRGB(180, 30, 40),
+        mainAccentDark = Color3.fromRGB(140, 30, 40),
+        border = Color3.fromRGB(255, 200, 50),
+        titleText = Color3.fromRGB(255, 230, 120),
+        rowText = Color3.fromRGB(255, 230, 210),
+        inputLabel = Color3.fromRGB(255, 200, 150),
+        sectionText = Color3.fromRGB(255, 200, 80),
+        btnText = Color3.fromRGB(255, 220, 150),
+        toggleOffBg = Color3.fromRGB(60, 35, 40),
+        toggleOnBg = Color3.fromRGB(40, 160, 70),
+        toggleText = Color3.fromRGB(255, 255, 255),
+        sliderBar = Color3.fromRGB(50, 30, 35),
+        sliderFill = Color3.fromRGB(255, 180, 50),
+        scrollbar = Color3.fromRGB(255, 200, 60),
+        inputText = Color3.fromRGB(255, 240, 220),
+        placeholder = Color3.fromRGB(160, 120, 130),
+        closeBg = Color3.fromRGB(140, 30, 40),
+        closeText = Color3.fromRGB(255, 220, 180),
+        dbgBg = Color3.fromRGB(18, 18, 24),
+        dbgBorder = Color3.fromRGB(0, 200, 255),
+        dbgAccent = Color3.fromRGB(30, 90, 130),
+        dbgTitle = Color3.fromRGB(190, 240, 255),
+        dbgCoordsBg = Color3.fromRGB(32, 30, 42),
+        dbgCoordsText = Color3.fromRGB(255, 230, 150),
+        dbgHint = Color3.fromRGB(140, 190, 210),
+        dbgCloseBg = Color3.fromRGB(20, 60, 90),
+        dbgCloseText = Color3.fromRGB(200, 240, 255),
+        themeBtnBg = Color3.fromRGB(30, 60, 80),
+        themeBtnActiveBg = Color3.fromRGB(0, 140, 190),
+        themeBtnText = Color3.fromRGB(190, 240, 255),
+        themeBtnActiveText = Color3.fromRGB(255, 255, 255),
+    },
+    neon = {
+        bg = Color3.fromRGB(14, 10, 26),
+        panel = Color3.fromRGB(24, 18, 42),
+        btnBg = Color3.fromRGB(34, 26, 58),
+        inputBg = Color3.fromRGB(30, 22, 50),
+        mainAccent = Color3.fromRGB(120, 40, 190),
+        mainAccentDark = Color3.fromRGB(80, 25, 130),
+        border = Color3.fromRGB(255, 60, 220),
+        titleText = Color3.fromRGB(120, 255, 245),
+        rowText = Color3.fromRGB(235, 225, 255),
+        inputLabel = Color3.fromRGB(200, 170, 255),
+        sectionText = Color3.fromRGB(255, 110, 230),
+        btnText = Color3.fromRGB(230, 210, 255),
+        toggleOffBg = Color3.fromRGB(48, 36, 76),
+        toggleOnBg = Color3.fromRGB(0, 190, 170),
+        toggleText = Color3.fromRGB(255, 255, 255),
+        sliderBar = Color3.fromRGB(40, 30, 64),
+        sliderFill = Color3.fromRGB(255, 70, 220),
+        scrollbar = Color3.fromRGB(0, 230, 220),
+        inputText = Color3.fromRGB(240, 235, 255),
+        placeholder = Color3.fromRGB(130, 110, 170),
+        closeBg = Color3.fromRGB(90, 30, 140),
+        closeText = Color3.fromRGB(255, 220, 255),
+        dbgBg = Color3.fromRGB(12, 9, 22),
+        dbgBorder = Color3.fromRGB(0, 230, 220),
+        dbgAccent = Color3.fromRGB(100, 35, 160),
+        dbgTitle = Color3.fromRGB(135, 255, 245),
+        dbgCoordsBg = Color3.fromRGB(26, 18, 46),
+        dbgCoordsText = Color3.fromRGB(255, 120, 230),
+        dbgHint = Color3.fromRGB(175, 150, 220),
+        dbgCloseBg = Color3.fromRGB(70, 24, 110),
+        dbgCloseText = Color3.fromRGB(135, 255, 245),
+        themeBtnBg = Color3.fromRGB(34, 26, 58),
+        themeBtnActiveBg = Color3.fromRGB(190, 45, 200),
+        themeBtnText = Color3.fromRGB(215, 195, 255),
+        themeBtnActiveText = Color3.fromRGB(255, 255, 255),
+    },
+    ocean = {
+        bg = Color3.fromRGB(8, 22, 36),
+        panel = Color3.fromRGB(14, 36, 56),
+        btnBg = Color3.fromRGB(20, 50, 76),
+        inputBg = Color3.fromRGB(16, 42, 64),
+        mainAccent = Color3.fromRGB(16, 90, 140),
+        mainAccentDark = Color3.fromRGB(12, 66, 106),
+        border = Color3.fromRGB(0, 190, 235),
+        titleText = Color3.fromRGB(130, 230, 255),
+        rowText = Color3.fromRGB(220, 240, 250),
+        inputLabel = Color3.fromRGB(150, 210, 235),
+        sectionText = Color3.fromRGB(90, 220, 240),
+        btnText = Color3.fromRGB(210, 240, 255),
+        toggleOffBg = Color3.fromRGB(28, 60, 84),
+        toggleOnBg = Color3.fromRGB(0, 160, 150),
+        toggleText = Color3.fromRGB(255, 255, 255),
+        sliderBar = Color3.fromRGB(26, 56, 78),
+        sliderFill = Color3.fromRGB(0, 200, 235),
+        scrollbar = Color3.fromRGB(0, 210, 240),
+        inputText = Color3.fromRGB(230, 248, 255),
+        placeholder = Color3.fromRGB(105, 150, 175),
+        closeBg = Color3.fromRGB(14, 76, 112),
+        closeText = Color3.fromRGB(200, 240, 255),
+        dbgBg = Color3.fromRGB(6, 18, 30),
+        dbgBorder = Color3.fromRGB(0, 200, 235),
+        dbgAccent = Color3.fromRGB(14, 82, 124),
+        dbgTitle = Color3.fromRGB(140, 235, 255),
+        dbgCoordsBg = Color3.fromRGB(12, 34, 52),
+        dbgCoordsText = Color3.fromRGB(120, 230, 245),
+        dbgHint = Color3.fromRGB(130, 185, 205),
+        dbgCloseBg = Color3.fromRGB(12, 68, 98),
+        dbgCloseText = Color3.fromRGB(190, 240, 255),
+        themeBtnBg = Color3.fromRGB(18, 48, 72),
+        themeBtnActiveBg = Color3.fromRGB(0, 150, 200),
+        themeBtnText = Color3.fromRGB(170, 225, 245),
+        themeBtnActiveText = Color3.fromRGB(255, 255, 255),
+    },
+    emerald = {
+        bg = Color3.fromRGB(8, 20, 14),
+        panel = Color3.fromRGB(14, 34, 24),
+        btnBg = Color3.fromRGB(20, 48, 34),
+        inputBg = Color3.fromRGB(16, 40, 28),
+        mainAccent = Color3.fromRGB(20, 110, 66),
+        mainAccentDark = Color3.fromRGB(14, 80, 50),
+        border = Color3.fromRGB(60, 230, 130),
+        titleText = Color3.fromRGB(150, 255, 190),
+        rowText = Color3.fromRGB(225, 245, 230),
+        inputLabel = Color3.fromRGB(140, 215, 165),
+        sectionText = Color3.fromRGB(90, 235, 150),
+        btnText = Color3.fromRGB(215, 250, 225),
+        toggleOffBg = Color3.fromRGB(28, 60, 42),
+        toggleOnBg = Color3.fromRGB(30, 175, 95),
+        toggleText = Color3.fromRGB(255, 255, 255),
+        sliderBar = Color3.fromRGB(26, 56, 40),
+        sliderFill = Color3.fromRGB(50, 220, 120),
+        scrollbar = Color3.fromRGB(60, 230, 130),
+        inputText = Color3.fromRGB(235, 255, 240),
+        placeholder = Color3.fromRGB(100, 150, 120),
+        closeBg = Color3.fromRGB(18, 96, 58),
+        closeText = Color3.fromRGB(210, 255, 225),
+        dbgBg = Color3.fromRGB(6, 16, 11),
+        dbgBorder = Color3.fromRGB(60, 230, 130),
+        dbgAccent = Color3.fromRGB(18, 92, 56),
+        dbgTitle = Color3.fromRGB(150, 255, 190),
+        dbgCoordsBg = Color3.fromRGB(12, 30, 20),
+        dbgCoordsText = Color3.fromRGB(130, 245, 170),
+        dbgHint = Color3.fromRGB(125, 180, 145),
+        dbgCloseBg = Color3.fromRGB(16, 76, 48),
+        dbgCloseText = Color3.fromRGB(200, 255, 220),
+        themeBtnBg = Color3.fromRGB(18, 44, 31),
+        themeBtnActiveBg = Color3.fromRGB(30, 160, 88),
+        themeBtnText = Color3.fromRGB(165, 225, 185),
+        themeBtnActiveText = Color3.fromRGB(255, 255, 255),
+    },
+    sunset = {
+        bg = Color3.fromRGB(28, 14, 22),
+        panel = Color3.fromRGB(48, 22, 32),
+        btnBg = Color3.fromRGB(62, 30, 42),
+        inputBg = Color3.fromRGB(56, 26, 38),
+        mainAccent = Color3.fromRGB(200, 80, 50),
+        mainAccentDark = Color3.fromRGB(150, 52, 42),
+        border = Color3.fromRGB(255, 150, 70),
+        titleText = Color3.fromRGB(255, 210, 130),
+        rowText = Color3.fromRGB(255, 232, 220),
+        inputLabel = Color3.fromRGB(255, 185, 145),
+        sectionText = Color3.fromRGB(255, 170, 90),
+        btnText = Color3.fromRGB(255, 225, 190),
+        toggleOffBg = Color3.fromRGB(74, 40, 48),
+        toggleOnBg = Color3.fromRGB(230, 120, 50),
+        toggleText = Color3.fromRGB(255, 255, 255),
+        sliderBar = Color3.fromRGB(62, 32, 42),
+        sliderFill = Color3.fromRGB(255, 130, 70),
+        scrollbar = Color3.fromRGB(255, 165, 80),
+        inputText = Color3.fromRGB(255, 240, 225),
+        placeholder = Color3.fromRGB(175, 125, 115),
+        closeBg = Color3.fromRGB(156, 58, 44),
+        closeText = Color3.fromRGB(255, 225, 195),
+        dbgBg = Color3.fromRGB(22, 10, 16),
+        dbgBorder = Color3.fromRGB(255, 140, 70),
+        dbgAccent = Color3.fromRGB(140, 52, 44),
+        dbgTitle = Color3.fromRGB(255, 200, 140),
+        dbgCoordsBg = Color3.fromRGB(40, 20, 26),
+        dbgCoordsText = Color3.fromRGB(255, 180, 110),
+        dbgHint = Color3.fromRGB(190, 140, 125),
+        dbgCloseBg = Color3.fromRGB(112, 44, 40),
+        dbgCloseText = Color3.fromRGB(255, 225, 195),
+        themeBtnBg = Color3.fromRGB(56, 28, 38),
+        themeBtnActiveBg = Color3.fromRGB(225, 100, 50),
+        themeBtnText = Color3.fromRGB(255, 195, 160),
+        themeBtnActiveText = Color3.fromRGB(255, 255, 255),
+    },
+    matrix = {
+        bg = Color3.fromRGB(4, 10, 6),
+        panel = Color3.fromRGB(8, 18, 10),
+        btnBg = Color3.fromRGB(12, 26, 15),
+        inputBg = Color3.fromRGB(10, 22, 13),
+        mainAccent = Color3.fromRGB(16, 70, 30),
+        mainAccentDark = Color3.fromRGB(10, 48, 20),
+        border = Color3.fromRGB(0, 255, 90),
+        titleText = Color3.fromRGB(130, 255, 150),
+        rowText = Color3.fromRGB(195, 255, 205),
+        inputLabel = Color3.fromRGB(95, 220, 120),
+        sectionText = Color3.fromRGB(70, 255, 110),
+        btnText = Color3.fromRGB(180, 255, 190),
+        toggleOffBg = Color3.fromRGB(16, 38, 20),
+        toggleOnBg = Color3.fromRGB(0, 190, 70),
+        toggleText = Color3.fromRGB(245, 255, 245),
+        sliderBar = Color3.fromRGB(14, 32, 18),
+        sliderFill = Color3.fromRGB(0, 235, 90),
+        scrollbar = Color3.fromRGB(0, 255, 90),
+        inputText = Color3.fromRGB(210, 255, 215),
+        placeholder = Color3.fromRGB(70, 140, 85),
+        closeBg = Color3.fromRGB(14, 60, 26),
+        closeText = Color3.fromRGB(180, 255, 190),
+        dbgBg = Color3.fromRGB(3, 8, 5),
+        dbgBorder = Color3.fromRGB(0, 255, 90),
+        dbgAccent = Color3.fromRGB(12, 58, 26),
+        dbgTitle = Color3.fromRGB(130, 255, 150),
+        dbgCoordsBg = Color3.fromRGB(8, 22, 12),
+        dbgCoordsText = Color3.fromRGB(90, 255, 120),
+        dbgHint = Color3.fromRGB(85, 160, 100),
+        dbgCloseBg = Color3.fromRGB(10, 46, 20),
+        dbgCloseText = Color3.fromRGB(170, 255, 180),
+        themeBtnBg = Color3.fromRGB(10, 24, 13),
+        themeBtnActiveBg = Color3.fromRGB(0, 160, 62),
+        themeBtnText = Color3.fromRGB(130, 220, 145),
+        themeBtnActiveText = Color3.fromRGB(255, 255, 255),
+    },
+    ice = {
+        bg = Color3.fromRGB(232, 242, 252),
+        panel = Color3.fromRGB(250, 253, 255),
+        btnBg = Color3.fromRGB(218, 234, 248),
+        inputBg = Color3.fromRGB(255, 255, 255),
+        mainAccent = Color3.fromRGB(150, 200, 240),
+        mainAccentDark = Color3.fromRGB(118, 170, 216),
+        border = Color3.fromRGB(70, 150, 220),
+        titleText = Color3.fromRGB(20, 60, 100),
+        rowText = Color3.fromRGB(25, 45, 70),
+        inputLabel = Color3.fromRGB(45, 85, 130),
+        sectionText = Color3.fromRGB(20, 100, 175),
+        btnText = Color3.fromRGB(25, 55, 90),
+        toggleOffBg = Color3.fromRGB(185, 208, 230),
+        toggleOnBg = Color3.fromRGB(40, 140, 205),
+        toggleText = Color3.fromRGB(255, 255, 255),
+        sliderBar = Color3.fromRGB(200, 220, 240),
+        sliderFill = Color3.fromRGB(50, 150, 230),
+        scrollbar = Color3.fromRGB(50, 150, 230),
+        inputText = Color3.fromRGB(15, 40, 65),
+        placeholder = Color3.fromRGB(125, 150, 175),
+        closeBg = Color3.fromRGB(128, 178, 222),
+        closeText = Color3.fromRGB(15, 40, 70),
+        dbgBg = Color3.fromRGB(238, 246, 254),
+        dbgBorder = Color3.fromRGB(70, 150, 220),
+        dbgAccent = Color3.fromRGB(150, 200, 240),
+        dbgTitle = Color3.fromRGB(20, 55, 95),
+        dbgCoordsBg = Color3.fromRGB(255, 255, 255),
+        dbgCoordsText = Color3.fromRGB(20, 80, 145),
+        dbgHint = Color3.fromRGB(70, 105, 140),
+        dbgCloseBg = Color3.fromRGB(145, 190, 230),
+        dbgCloseText = Color3.fromRGB(15, 45, 80),
+        themeBtnBg = Color3.fromRGB(212, 230, 246),
+        themeBtnActiveBg = Color3.fromRGB(45, 135, 205),
+        themeBtnText = Color3.fromRGB(30, 70, 110),
+        themeBtnActiveText = Color3.fromRGB(255, 255, 255),
+    },
+}
+local currentThemeName = "newyear"
+do
+    local savedTheme = shared[THEME_KEY]
+    if type(savedTheme) == "string" and THEMES[savedTheme] then
+        currentThemeName = savedTheme
+    end
+end
+local themeBindings: { (any) -> () } = {}
+local themeButtons = {}
+local toggleRenderers, bindButtons = {}, {}
+local function themeColor(target: any, prop: string, key: string)
+    themeBindings[#themeBindings + 1] = function(pal: any)
+        target[prop] = pal[key]
+    end
+end
+local function renderThemeButtons()
+    local pal = THEMES[currentThemeName]
+    for _, item in ipairs(themeButtons) do
+        local active = item.name == currentThemeName
+        item.btn.BackgroundColor3 = active and pal.themeBtnActiveBg or pal.themeBtnBg
+        item.btn.TextColor3 = active and pal.themeBtnActiveText or pal.themeBtnText
+    end
+end
+local function applyTheme(name: string)
+    if not THEMES[name] then name = "newyear" end
+    currentThemeName = name
+    shared[THEME_KEY] = name
+    local pal = THEMES[name]
+    for _, setter in ipairs(themeBindings) do
+        setter(pal)
+    end
+    for _, render in pairs(toggleRenderers) do
+        render()
+    end
+    renderThemeButtons()
+end
+local function setTheme(name: string)
+    if not THEMES[name] then return end
+    applyTheme(name)
+end
+
+-- ========== GUI ==========
+local function resolveGuiParent()
+    if gethuiFn then
+        local ok, res = pcall(gethuiFn)
+        if ok and res then return res end
+    end
+    local ok, res = pcall(function()
+        local cg = game:GetService("CoreGui")
+        local test = Instance.new("ScreenGui")
+        test.Parent = cg
+        test:Destroy()
+        return cg
+    end)
+    if ok and res then return res end
+    return player:WaitForChild("PlayerGui")
+end
+local guiParent = resolveGuiParent()
+local oldGui = guiParent:FindFirstChild("ma4ikaGui")
+if oldGui then oldGui:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "ma4ikaGui"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = guiParent
+
+-- ========== STARTUP ANIMATION ==========
+local introOverlay: Frame? = nil
+do
+    local overlay = Instance.new("Frame")
+    introOverlay = overlay
+    overlay.Name = "ma4ikaIntro"
+    overlay.Size = UDim2.fromScale(1, 1)
+    overlay.BackgroundColor3 = Color3.fromRGB(6, 8, 14)
+    overlay.BackgroundTransparency = 0.06
+    overlay.BorderSizePixel = 0
+    overlay.Active = true
+    overlay.ZIndex = 100
+    overlay.Parent = ScreenGui
+
+    local card = Instance.new("Frame")
+    card.Name = "Card"
+    card.Size = UDim2.new(0, 360, 0, 150)
+    card.Position = UDim2.new(0.5, -180, 0.5, -52)
+    card.BackgroundColor3 = Color3.fromRGB(16, 20, 32)
+    card.BackgroundTransparency = 0.03
+    card.BorderSizePixel = 0
+    card.ZIndex = 101
+    card.Parent = overlay
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 16)
+    local cardStroke = Instance.new("UIStroke")
+    cardStroke.Color = Color3.fromRGB(0, 200, 255)
+    cardStroke.Thickness = 2
+    cardStroke.Transparency = 0.1
+    cardStroke.Parent = card
+
+    local accent = Instance.new("Frame")
+    accent.Size = UDim2.new(0, 64, 0, 4)
+    accent.Position = UDim2.new(0.5, -32, 0, 0)
+    accent.BackgroundColor3 = Color3.fromRGB(255, 200, 60)
+    accent.BorderSizePixel = 0
+    accent.ZIndex = 102
+    accent.Parent = card
+    Instance.new("UICorner", accent).CornerRadius = UDim.new(1, 0)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 52)
+    title.Position = UDim2.new(0, 0, 0, 24)
+    title.BackgroundTransparency = 1
+    title.Text = "🎄 ma4ika 🍪"
+    title.TextColor3 = Color3.fromRGB(255, 232, 150)
+    title.Font = Enum.Font.GothamBlack
+    title.TextSize = 34
+    title.ZIndex = 102
+    title.Parent = card
+
+    local sub = Instance.new("TextLabel")
+    sub.Size = UDim2.new(1, 0, 0, 20)
+    sub.Position = UDim2.new(0, 0, 0, 82)
+    sub.BackgroundTransparency = 1
+    sub.Text = "New Year + Cookie ESP  |  загрузка..."
+    sub.TextColor3 = Color3.fromRGB(150, 210, 235)
+    sub.Font = Enum.Font.Gotham
+    sub.TextSize = 13
+    sub.ZIndex = 102
+    sub.Parent = card
+
+    local barBg = Instance.new("Frame")
+    barBg.Size = UDim2.new(1, -64, 0, 6)
+    barBg.Position = UDim2.new(0, 32, 1, -28)
+    barBg.BackgroundColor3 = Color3.fromRGB(40, 50, 70)
+    barBg.BorderSizePixel = 0
+    barBg.ZIndex = 102
+    barBg.Parent = card
+    Instance.new("UICorner", barBg).CornerRadius = UDim.new(1, 0)
+
+    local barFill = Instance.new("Frame")
+    barFill.Size = UDim2.new(0.02, 0, 1, 0)
+    barFill.BackgroundColor3 = Color3.fromRGB(0, 200, 255)
+    barFill.BorderSizePixel = 0
+    barFill.ZIndex = 103
+    barFill.Parent = barBg
+    Instance.new("UICorner", barFill).CornerRadius = UDim.new(1, 0)
+
+    task.spawn(function()
+        pcall(function()
+            local slide = TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+            card.Position = UDim2.new(0.5, -180, 0.5, -52)
+            TweenService:Create(card, slide, { Position = UDim2.new(0.5, -180, 0.5, -75) }):Play()
+            TweenService:Create(accent, TweenInfo.new(0.4), { Size = UDim2.new(0, 120, 0, 4), Position = UDim2.new(0.5, -60, 0, 0) }):Play()
+            TweenService:Create(barFill, TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut), { Size = UDim2.new(1, 0, 1, 0) }):Play()
+        end)
+        task.wait(1.65)
+        if not alive or not overlay.Parent then return end
+        pcall(function()
+            local fade = TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+            TweenService:Create(overlay, fade, { BackgroundTransparency = 1 }):Play()
+            TweenService:Create(card, fade, { BackgroundTransparency = 1 }):Play()
+            TweenService:Create(cardStroke, fade, { Transparency = 1 }):Play()
+            TweenService:Create(title, fade, { TextTransparency = 1 }):Play()
+            TweenService:Create(sub, fade, { TextTransparency = 1 }):Play()
+            TweenService:Create(barBg, fade, { BackgroundTransparency = 1 }):Play()
+            TweenService:Create(barFill, fade, { BackgroundTransparency = 1 }):Play()
+            TweenService:Create(accent, fade, { BackgroundTransparency = 1 }):Play()
+        end)
+        task.wait(0.5)
+        if overlay and overlay.Parent then overlay:Destroy() end
+        if introOverlay == overlay then introOverlay = nil end
+    end)
+end
+
+local Main = Instance.new("Frame")
+Main.Size = UDim2.new(0, 330, 0, 460)
+Main.Position = UDim2.new(0.5, -165, 0.5, -230)
+Main.BackgroundColor3 = Color3.fromRGB(25, 15, 20)
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.Parent = ScreenGui
+themeColor(Main, "BackgroundColor3", "bg")
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(255, 200, 50)
+stroke.Thickness = 2
+stroke.Parent = Main
+themeColor(stroke, "Color", "border")
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 42)
+topBar.BackgroundColor3 = Color3.fromRGB(180, 30, 40)
+topBar.BorderSizePixel = 0
+topBar.Parent = Main
+themeColor(topBar, "BackgroundColor3", "mainAccent")
+Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 12)
+local topFix = Instance.new("Frame")
+topFix.Size = UDim2.new(1, 0, 0, 15)
+topFix.Position = UDim2.new(0, 0, 1, -15)
+topFix.BackgroundColor3 = Color3.fromRGB(180, 30, 40)
+topFix.BorderSizePixel = 0
+topFix.Parent = topBar
+themeColor(topFix, "BackgroundColor3", "mainAccent")
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -50, 1, 0)
+Title.Position = UDim2.new(0, 12, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "🎄 ma4ika 🍪"
+Title.TextColor3 = Color3.fromRGB(255, 230, 120)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 20
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = topBar
+themeColor(Title, "TextColor3", "titleText")
+local windowDragging = false
+local windowDragStartPos = UDim2.new()
+local windowDragStartInput = Vector3.zero
+local function beginWindowDrag(input: InputObject)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        windowDragging = true
+        windowDragStartPos = Main.Position
+        windowDragStartInput = input.Position
+    end
+end
+local dragHandles: { GuiObject } = { topBar, topFix, Title }
+for _, handle in ipairs(dragHandles) do
+    track(handle.InputBegan:Connect(beginWindowDrag))
+end
+track(UIS.InputChanged:Connect(function(input)
+    if not windowDragging then return end
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        local delta = input.Position - windowDragStartInput
+        Main.Position = UDim2.new(
+            windowDragStartPos.X.Scale, windowDragStartPos.X.Offset + delta.X,
+            windowDragStartPos.Y.Scale, windowDragStartPos.Y.Offset + delta.Y
+        )
+    end
+end))
+track(UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        windowDragging = false
+    end
+end))
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 30, 0, 30)
+CloseBtn.Position = UDim2.new(1, -36, 0, 6)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(140, 30, 40)
+CloseBtn.Text = "×"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 220, 180)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 18
+CloseBtn.Parent = topBar
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+themeColor(CloseBtn, "BackgroundColor3", "mainAccentDark")
+themeColor(CloseBtn, "TextColor3", "closeText")
+track(CloseBtn.MouseButton1Click:Connect(function() Main.Visible = false end))
+
+local Scroll = Instance.new("ScrollingFrame")
+Scroll.Size = UDim2.new(1, -16, 1, -56)
+Scroll.Position = UDim2.new(0, 8, 0, 48)
+Scroll.BackgroundTransparency = 1
+Scroll.ScrollBarThickness = 5
+Scroll.ScrollBarImageColor3 = Color3.fromRGB(255, 200, 60)
+Scroll.CanvasSize = UDim2.new(0, 0, 0, 1050)
+Scroll.Parent = Main
+themeColor(Scroll, "ScrollBarImageColor3", "scrollbar")
+local layout = Instance.new("UIListLayout")
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Padding = UDim.new(0, 6)
+layout.Parent = Scroll
+track(layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    Scroll.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 20)
+end))
+
+local order = 0
+local function nextOrder() order = order + 1; return order end
+local function createSection(text)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 24)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = "❄  " .. text .. "  ❄"
+    lbl.TextColor3 = Color3.fromRGB(255, 200, 80)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 13
+    lbl.LayoutOrder = nextOrder()
+    lbl.Parent = Scroll
+    themeColor(lbl, "TextColor3", "sectionText")
+end
+
+local waitingForBind, currentBindMode, bindModeBtn = nil, "Toggle", nil
+
+local function createToggle(featureName, labelText)
+    local feature = Features[featureName]
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, 0, 0, 34)
+    frame.BackgroundColor3 = Color3.fromRGB(40, 22, 28)
+    frame.LayoutOrder = nextOrder()
+    frame.Parent = Scroll
+    themeColor(frame, "BackgroundColor3", "panel")
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -55, 1, 0)
+    lbl.Position = UDim2.new(0, 12, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(255, 230, 210)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 13
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = frame
+    themeColor(lbl, "TextColor3", "rowText")
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 42, 0, 24)
+    btn.Position = UDim2.new(1, -48, 0.5, -12)
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.Parent = frame
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    themeColor(btn, "TextColor3", "toggleText")
+    local function render()
+        local pal = THEMES[currentThemeName]
+        local on = feature.enabled
+        btn.BackgroundColor3 = on and pal.toggleOnBg or pal.toggleOffBg
+        btn.Text = on and "ON" or "OFF"
+    end
+    toggleRenderers[featureName] = render
+    track(btn.MouseButton1Click:Connect(function()
+        safeCall(setFeature, featureName, not feature.enabled)
+    end))
+    render()
+end
+
+refreshToggleUI = function(featureName: string)
+    local render = toggleRenderers[featureName]
+    if render then render() end
+end
+local function createButton(name, callback)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 34)
+    btn.BackgroundColor3 = Color3.fromRGB(50, 28, 35)
+    btn.Text = name
+    btn.TextColor3 = Color3.fromRGB(255, 220, 150)
+    btn.Font = Enum.Font.Gotham
+    btn.TextSize = 13
+    btn.LayoutOrder = nextOrder()
+    btn.Parent = Scroll
+    themeColor(btn, "BackgroundColor3", "btnBg")
+    themeColor(btn, "TextColor3", "btnText")
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+    track(btn.MouseButton1Click:Connect(function() safeCall(callback) end))
+    return btn
+end
+
+local function createSlider(name, min, max, default, callback)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, 0, 0, 52)
+    frame.BackgroundColor3 = Color3.fromRGB(40, 22, 28)
+    frame.LayoutOrder = nextOrder()
+    frame.Parent = Scroll
+    themeColor(frame, "BackgroundColor3", "panel")
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -10, 0, 20)
+    lbl.Position = UDim2.new(0, 12, 0, 4)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = name .. ": " .. default
+    lbl.TextColor3 = Color3.fromRGB(255, 230, 210)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 13
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = frame
+    themeColor(lbl, "TextColor3", "rowText")
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, -24, 0, 8)
+    bar.Position = UDim2.new(0, 12, 0, 32)
+    bar.BackgroundColor3 = Color3.fromRGB(50, 30, 35)
+    bar.Parent = frame
+    themeColor(bar, "BackgroundColor3", "sliderBar")
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 4)
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(255, 180, 50)
+    fill.Parent = bar
+    themeColor(fill, "BackgroundColor3", "sliderFill")
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(0, 4)
+    local dragging = false
+    track(bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+        end
+    end))
+    track(UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+    track(UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local rel = math.clamp((input.Position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+            local value = math.floor(min + (max - min) * rel + 0.5)
+            fill.Size = UDim2.new(rel, 0, 1, 0)
+            lbl.Text = name .. ": " .. value
+            safeCall(callback, value)
+        end
+    end))
+end
+
+local function createInput(name, placeholder, callback)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(1, 0, 0, 52)
+    frame.BackgroundColor3 = Color3.fromRGB(40, 22, 28)
+    frame.LayoutOrder = nextOrder()
+    frame.Parent = Scroll
+    themeColor(frame, "BackgroundColor3", "panel")
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -10, 0, 18)
+    lbl.Position = UDim2.new(0, 12, 0, 3)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = name
+    lbl.TextColor3 = Color3.fromRGB(255, 200, 150)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = frame
+    themeColor(lbl, "TextColor3", "inputLabel")
+    local box = Instance.new("TextBox")
+    box.Size = UDim2.new(1, -24, 0, 24)
+    box.Position = UDim2.new(0, 12, 0, 24)
+    box.BackgroundColor3 = Color3.fromRGB(55, 30, 38)
+    box.Text = ""
+    box.PlaceholderText = placeholder
+    box.TextColor3 = Color3.fromRGB(255, 240, 220)
+    box.PlaceholderColor3 = Color3.fromRGB(160, 120, 130)
+    box.Font = Enum.Font.Gotham
+    box.TextSize = 13
+    box.ClearTextOnFocus = false
+    box.Parent = frame
+    themeColor(box, "BackgroundColor3", "inputBg")
+    themeColor(box, "TextColor3", "inputText")
+    themeColor(box, "PlaceholderColor3", "placeholder")
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+    track(box.FocusLost:Connect(function() safeCall(callback, box.Text) end))
+end
+-- ========== ANTI-AFK ==========
+local antiAfkState = { lastAction = os.clock(), pressedKey = nil, pressedAt = 0 }
+local ANTI_AFK_KEYS = { "W", "A", "S", "D" }
+
+local function sendAntiAfkKey(down: boolean, key: string): boolean
+    if vimValue == nil then return false end
+    return pcall(function()
+        vimValue:SendKeyEvent(down, key, false, game)
+    end)
+end
+
+local function releaseAntiAfkKey()
+    local st = antiAfkState
+    if st.pressedKey then
+        sendAntiAfkKey(false, st.pressedKey)
+        st.pressedKey = nil
+    end
+end
+
+-- Активный Anti-AFK: работает всегда, даже когда включён AutoFish.
+local function updateAntiAfk(now: number)
+    local st = antiAfkState
+    if st.pressedKey and now - st.pressedAt >= CONFIG.antiAfkMoveDuration then
+        sendAntiAfkKey(false, st.pressedKey)
+        st.pressedKey = nil
+    end
+    if not CONFIG.antiAfkEnabled then return end
+    if now - st.lastAction < CONFIG.antiAfkInterval then return end
+    st.lastAction = now
+    local key = ANTI_AFK_KEYS[math.random(1, #ANTI_AFK_KEYS)]
+    if sendAntiAfkKey(true, key) then
+        st.pressedKey = key
+        st.pressedAt = now
+        print(string.format("ma4ika Anti-AFK: key %s (%gs)", key, CONFIG.antiAfkMoveDuration))
+    elseif hum and hum.Parent then
+        pcall(function() hum.Jump = true end)
+        print("ma4ika Anti-AFK: jump fallback")
+    end
+end
+
+-- ========== DEBUG MENU (J) ==========
+local DebugFrame = Instance.new("Frame")
+DebugFrame.Name = "DebugMenu"
+DebugFrame.Size = UDim2.new(0, 260, 0, 420)
+DebugFrame.Position = UDim2.new(0.5, 175, 0.5, -210)
+DebugFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+DebugFrame.BorderSizePixel = 0
+DebugFrame.Active = true
+DebugFrame.Visible = false
+DebugFrame.Parent = ScreenGui
+themeColor(DebugFrame, "BackgroundColor3", "dbgBg")
+Instance.new("UICorner", DebugFrame).CornerRadius = UDim.new(0, 12)
+local dbgStroke = Instance.new("UIStroke")
+dbgStroke.Color = Color3.fromRGB(0, 200, 255)
+dbgStroke.Thickness = 2
+dbgStroke.Parent = DebugFrame
+themeColor(dbgStroke, "Color", "dbgBorder")
+local dbgTop = Instance.new("Frame")
+dbgTop.Size = UDim2.new(1, 0, 0, 34)
+dbgTop.BackgroundColor3 = Color3.fromRGB(30, 90, 130)
+dbgTop.BorderSizePixel = 0
+dbgTop.Parent = DebugFrame
+themeColor(dbgTop, "BackgroundColor3", "dbgAccent")
+Instance.new("UICorner", dbgTop).CornerRadius = UDim.new(0, 12)
+local dbgFix = Instance.new("Frame")
+dbgFix.Size = UDim2.new(1, 0, 0, 12)
+dbgFix.Position = UDim2.new(0, 0, 1, -12)
+dbgFix.BackgroundColor3 = Color3.fromRGB(30, 90, 130)
+dbgFix.BorderSizePixel = 0
+dbgFix.Parent = dbgTop
+themeColor(dbgFix, "BackgroundColor3", "dbgAccent")
+local dbgTitle = Instance.new("TextLabel")
+dbgTitle.Size = UDim2.new(1, -44, 1, 0)
+dbgTitle.Position = UDim2.new(0, 12, 0, 0)
+dbgTitle.BackgroundTransparency = 1
+dbgTitle.Text = "debug"
+dbgTitle.TextColor3 = Color3.fromRGB(190, 240, 255)
+dbgTitle.Font = Enum.Font.GothamBold
+dbgTitle.TextSize = 17
+dbgTitle.TextXAlignment = Enum.TextXAlignment.Left
+dbgTitle.Parent = dbgTop
+themeColor(dbgTitle, "TextColor3", "dbgTitle")
+local dbgClose = Instance.new("TextButton")
+dbgClose.Size = UDim2.new(0, 24, 0, 24)
+dbgClose.Position = UDim2.new(1, -30, 0, 5)
+dbgClose.BackgroundColor3 = Color3.fromRGB(20, 60, 90)
+dbgClose.Text = "×"
+dbgClose.TextColor3 = Color3.fromRGB(200, 240, 255)
+dbgClose.Font = Enum.Font.GothamBold
+dbgClose.TextSize = 16
+dbgClose.Parent = dbgTop
+themeColor(dbgClose, "BackgroundColor3", "dbgCloseBg")
+themeColor(dbgClose, "TextColor3", "dbgCloseText")
+Instance.new("UICorner", dbgClose).CornerRadius = UDim.new(0, 6)
+track(dbgClose.MouseButton1Click:Connect(function() DebugFrame.Visible = false end))
+local dbgCoords = Instance.new("TextLabel")
+dbgCoords.Size = UDim2.new(1, -20, 0, 96)
+dbgCoords.Position = UDim2.new(0, 10, 0, 44)
+dbgCoords.BackgroundColor3 = Color3.fromRGB(32, 30, 42)
+dbgCoords.BorderSizePixel = 0
+dbgCoords.Text = "X: —\nY: —\nZ: —"
+dbgCoords.TextColor3 = Color3.fromRGB(255, 230, 150)
+dbgCoords.Font = Enum.Font.GothamBold
+dbgCoords.TextSize = 15
+dbgCoords.TextXAlignment = Enum.TextXAlignment.Center
+dbgCoords.TextYAlignment = Enum.TextYAlignment.Center
+dbgCoords.Parent = DebugFrame
+themeColor(dbgCoords, "BackgroundColor3", "dbgCoordsBg")
+themeColor(dbgCoords, "TextColor3", "dbgCoordsText")
+Instance.new("UICorner", dbgCoords).CornerRadius = UDim.new(0, 8)
+
+local dbgThemeLabel = Instance.new("TextLabel")
+dbgThemeLabel.Size = UDim2.new(1, -20, 0, 16)
+dbgThemeLabel.Position = UDim2.new(0, 10, 0, 146)
+dbgThemeLabel.BackgroundTransparency = 1
+dbgThemeLabel.Text = "Тема"
+dbgThemeLabel.TextColor3 = Color3.fromRGB(190, 240, 255)
+dbgThemeLabel.Font = Enum.Font.GothamBold
+dbgThemeLabel.TextSize = 12
+dbgThemeLabel.TextXAlignment = Enum.TextXAlignment.Left
+dbgThemeLabel.Parent = DebugFrame
+themeColor(dbgThemeLabel, "TextColor3", "dbgTitle")
+
+local function createThemeButton(themeName: string, x: number, y: number)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 76, 0, 26)
+    btn.Position = UDim2.new(0, x, 0, y)
+    btn.BackgroundColor3 = Color3.fromRGB(30, 60, 80)
+    btn.Text = THEME_LABELS[themeName]
+    btn.TextColor3 = Color3.fromRGB(190, 240, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.Parent = DebugFrame
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    track(btn.MouseButton1Click:Connect(function() safeCall(setTheme, themeName) end))
+    themeButtons[#themeButtons + 1] = { name = themeName, btn = btn }
+end
+local themeGridOrder = { "white", "black", "newyear", "neon", "ocean", "emerald", "sunset", "matrix", "ice" }
+for i, themeName in ipairs(themeGridOrder) do
+    local col = (i - 1) % 3
+    local row = math.floor((i - 1) / 3)
+    createThemeButton(themeName, 10 + col * 82, 165 + row * 30)
+end
+
+local dbgAntiLabel = Instance.new("TextLabel")
+dbgAntiLabel.Size = UDim2.new(1, -20, 0, 16)
+dbgAntiLabel.Position = UDim2.new(0, 10, 0, 259)
+dbgAntiLabel.BackgroundTransparency = 1
+dbgAntiLabel.Text = "Anti-AFK (активный)"
+dbgAntiLabel.TextColor3 = Color3.fromRGB(190, 240, 255)
+dbgAntiLabel.Font = Enum.Font.GothamBold
+dbgAntiLabel.TextSize = 12
+dbgAntiLabel.TextXAlignment = Enum.TextXAlignment.Left
+dbgAntiLabel.Parent = DebugFrame
+themeColor(dbgAntiLabel, "TextColor3", "dbgTitle")
+
+local function createDbgButton(text: string, x: number, y: number, w: number, h: number, callback)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, w, 0, h)
+    btn.Position = UDim2.new(0, x, 0, y)
+    btn.BackgroundColor3 = Color3.fromRGB(20, 60, 90)
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(200, 240, 255)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.TextWrapped = true
+    btn.Parent = DebugFrame
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    themeColor(btn, "BackgroundColor3", "dbgCloseBg")
+    themeColor(btn, "TextColor3", "dbgCloseText")
+    track(btn.MouseButton1Click:Connect(function() safeCall(callback) end))
+    return btn
+end
+
+local function createDbgRowLabel(text: string, y: number)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0, 160, 0, 26)
+    lbl.Position = UDim2.new(0, 12, 0, y)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = Color3.fromRGB(200, 230, 245)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = DebugFrame
+    themeColor(lbl, "TextColor3", "dbgHint")
+    return lbl
+end
+
+local refreshAntiAfkUI: () -> () = function() end
+local function changeAntiAfkInterval(delta: number)
+    CONFIG.antiAfkInterval = math.clamp(CONFIG.antiAfkInterval + delta, 5, 300)
+    antiAfkState.lastAction = os.clock() - CONFIG.antiAfkInterval
+    refreshAntiAfkUI()
+end
+local function changeAntiAfkDuration(delta: number)
+    CONFIG.antiAfkMoveDuration = math.clamp(math.floor((CONFIG.antiAfkMoveDuration + delta) * 10 + 0.5) / 10, 0.1, 3)
+    refreshAntiAfkUI()
+end
+
+local dbgAntiToggle = createDbgButton("Anti-AFK: ON", 10, 279, 240, 26, function()
+    CONFIG.antiAfkEnabled = not CONFIG.antiAfkEnabled
+    if CONFIG.antiAfkEnabled then
+        antiAfkState.lastAction = os.clock() - CONFIG.antiAfkInterval
+    else
+        releaseAntiAfkKey()
+    end
+    refreshAntiAfkUI()
+end)
+local dbgAntiIntervalLabel = createDbgRowLabel("Интервал: 30 с", 313)
+local dbgAntiDurationLabel = createDbgRowLabel("Движение: 0.5 с", 345)
+createDbgButton("-", 176, 313, 34, 26, function() changeAntiAfkInterval(-5) end)
+createDbgButton("+", 216, 313, 34, 26, function() changeAntiAfkInterval(5) end)
+createDbgButton("-", 176, 345, 34, 26, function() changeAntiAfkDuration(-0.1) end)
+createDbgButton("+", 216, 345, 34, 26, function() changeAntiAfkDuration(0.1) end)
+
+refreshAntiAfkUI = function()
+    dbgAntiToggle.Text = "Anti-AFK: " .. (CONFIG.antiAfkEnabled and "ON" or "OFF")
+    dbgAntiIntervalLabel.Text = "Интервал: " .. tostring(CONFIG.antiAfkInterval) .. " с"
+    dbgAntiDurationLabel.Text = string.format("Движение: %.1f с", CONFIG.antiAfkMoveDuration)
+end
+refreshAntiAfkUI()
+
+local dbgHint = Instance.new("TextLabel")
+dbgHint.Size = UDim2.new(1, 0, 0, 18)
+dbgHint.Position = UDim2.new(0, 0, 1, -22)
+dbgHint.BackgroundTransparency = 1
+dbgHint.Text = "клавиша J — открыть / закрыть"
+dbgHint.TextColor3 = Color3.fromRGB(140, 190, 210)
+dbgHint.Font = Enum.Font.Gotham
+dbgHint.TextSize = 11
+dbgHint.Parent = DebugFrame
+themeColor(dbgHint, "TextColor3", "dbgHint")
+
+local dbgDragging = false
+local dbgDragStartPos = UDim2.new()
+local dbgDragStartInput = Vector3.zero
+local function beginDebugDrag(input: InputObject)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dbgDragging = true
+        dbgDragStartPos = DebugFrame.Position
+        dbgDragStartInput = input.Position
+    end
+end
+local dbgDragHandles: { GuiObject } = { dbgTop, dbgFix, dbgTitle }
+for _, handle in ipairs(dbgDragHandles) do
+    track(handle.InputBegan:Connect(beginDebugDrag))
+end
+track(UIS.InputChanged:Connect(function(input)
+    if not dbgDragging then return end
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        local delta = input.Position - dbgDragStartInput
+        DebugFrame.Position = UDim2.new(
+            dbgDragStartPos.X.Scale, dbgDragStartPos.X.Offset + delta.X,
+            dbgDragStartPos.Y.Scale, dbgDragStartPos.Y.Offset + delta.Y
+        )
+    end
+end))
+track(UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dbgDragging = false
+    end
+end))
+
+local function updateDebugCoords()
+    if not DebugFrame.Visible then return end
+    local pos = root and root.Parent and root.Position
+    if pos then
+        dbgCoords.Text = string.format("X: %.1f\nY: %.1f\nZ: %.1f", pos.X, pos.Y, pos.Z)
+    else
+        dbgCoords.Text = "X: —\nY: —\nZ: —"
+    end
+end
+-- ========== BUILD UI ==========
+createSection("MAIN")
+createToggle("Fly", "Fly")
+createSlider("Speed", 40, 200, Settings.speed, function(v)
+    Settings.speed = v
+    if Features.SpeedHack.enabled and hum and not Features.Fly.enabled and not Features.Follow.enabled then
+        hum.WalkSpeed = v
+    end
+end)
+createSlider("Fly Speed", 80, 600, Settings.flySpeed, function(v)
+    Settings.flySpeed = v
+end)
+createToggle("SpeedHack", "Speed Hack")
+createInput("Player Name", "Имя игрока", function(text)
+    Settings.playerName = text
+    if Features.Follow.enabled then
+        setFeature("Follow", false)
+        setFeature("Follow", true)
+    end
+end)
+createButton("Fling 🎅", function()
+    local target = findPlayer(Settings.playerName)
+    if target then
+        doFling(target)
+    else
+        warn("ma4ika: игрок не найден")
+    end
+end)
+createToggle("Follow", "Follow")
+createSlider("Follow Distance", 8, 30, Settings.orbitRadius, function(v) Settings.orbitRadius = v end)
+createButton("Give Teleport Tool", giveTeleportTool)
+
+createSection("VISUAL")
+createToggle("PlayerESP", "Player ESP")
+createButton("Change ESP Color", function()
+    espColorIndex = espColorIndex % #CONFIG.espColors + 1
+    espColor = CONFIG.espColors[espColorIndex]
+    for _, entry in pairs(playerEspEntries) do
+        if entry.h then
+            entry.h.FillColor = espColor
+            entry.h.OutlineColor = darken(espColor)
+        end
+    end
+end)
+createToggle("TreeESP", "Tree ESP")
+createButton("Change Tree Color", function()
+    treeColorIndex = treeColorIndex % #CONFIG.treeColors + 1
+    treeColor = CONFIG.treeColors[treeColorIndex]
+    for _, h in pairs(treeESP) do
+        h.FillColor = treeColor
+        h.OutlineColor = darken(treeColor)
+    end
+end)
+createToggle("CandyESP", "Candy ESP")
+createToggle("CookieESP", "Cookie ESP 🍪")
+
+createSection("FARM")
+createToggle("InstantE", "Auto Instant E")
+createToggle("AutoCandy", "Auto Candy")
+createToggle("AutoFish", "Auto Fish")
+createToggle("AutoFishTeleport", "AutoFish TP")
+createToggle("FishTeleportToggle", "Fish TP Toggle")
+
+createSection("TELEPORT")
+createButton("Teleport to Nearest Tree", teleportToNearestTree)
+createButton("Teleport to Cookie 🍪", teleportToNearestCookie)
+createButton("counter", function() teleportToPos(-116.5, 29.3, 20317.1) end)
+createButton("map", function() teleportToPos(307.1, 671.1, 421.3) end)
+createButton("Slash", function() teleportToPos(-50.7, 1602.2, 25246.8) end)
+createButton("event", function() teleportToPos(1.2, 439.2, 2992.1) end)
+createSection("BINDS")
+bindModeBtn = createButton("Bind Mode: Toggle", function()
+    currentBindMode = currentBindMode == "Toggle" and "Hold" or "Toggle"
+    updateBindLabels()
+end)
+
+local function createBindSetter(featureName)
+    local btn = createButton("Set Bind: " .. featureName, function()
+        waitingForBind = featureName
+        updateBindLabels()
+    end)
+    bindButtons[featureName] = btn
+end
+for _, featureName in ipairs({ "Fly", "SpeedHack", "Follow", "PlayerESP", "InstantE", "AutoCandy", "AutoFish" }) do
+    createBindSetter(featureName)
+end
+createButton("Clear All Binds", function()
+    for _, feature in pairs(Features) do
+        if feature.bind then feature.bind.key = nil end
+    end
+    waitingForBind = nil
+    updateBindLabels()
+end)
+
+updateBindLabels = function()
+    if bindModeBtn then bindModeBtn.Text = "Bind Mode: " .. currentBindMode end
+    for featureName, btn in pairs(bindButtons) do
+        local feature = Features[featureName]
+        if waitingForBind == featureName then
+            btn.Text = "Press key for " .. feature.label .. " (Esc = cancel)"
+        elseif feature.bind.key then
+            btn.Text = "Set Bind: " .. feature.label .. " [" .. feature.bind.key.Name .. "] " .. feature.bind.mode
+        else
+            btn.Text = "Set Bind: " .. feature.label .. " [—] " .. feature.bind.mode
+        end
+    end
+end
+updateBindLabels()
+applyTheme(currentThemeName)
+
+track(UIS.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if waitingForBind then
+        if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+        if input.KeyCode == Enum.KeyCode.Escape then
+            waitingForBind = nil
+        elseif input.KeyCode == CONFIG.menuKey or input.KeyCode == CONFIG.debugKey then
+            warn("ma4ika: " .. input.KeyCode.Name .. " зарезервирована для меню")
+            return
+        else
+            local feature = Features[waitingForBind]
+            feature.bind.key = input.KeyCode
+            feature.bind.mode = currentBindMode
+            waitingForBind = nil
+        end
+        updateBindLabels()
+        return
+    end
+    if input.KeyCode == CONFIG.menuKey then
+        Main.Visible = not Main.Visible
+        return
+    end
+    if input.KeyCode == CONFIG.debugKey then
+        DebugFrame.Visible = not DebugFrame.Visible
+        updateDebugCoords()
+        return
+    end
+    for featureName, feature in pairs(Features) do
+        local bind = feature.bind
+        if bind and bind.key == input.KeyCode then
+            if bind.mode == "Toggle" then
+                safeCall(setFeature, featureName, not feature.enabled)
+            else
+                safeCall(setFeature, featureName, true)
+            end
+        end
+    end
+end))
+
+track(UIS.InputEnded:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    for featureName, feature in pairs(Features) do
+        local bind = feature.bind
+        if bind and bind.key == input.KeyCode and bind.mode == "Hold" and feature.enabled then
+            safeCall(setFeature, featureName, false)
+        end
+    end
+end))
+-- ========== MAIN LOOP HELPERS ==========
+local function updateFly(r)
+    local cam = Workspace.CurrentCamera
+    if not cam or not bv or not bg or not hum then return end
+    local camCF = cam.CFrame
+    local dir = Vector3.zero
+    local keys = UIS
+    if keys:IsKeyDown(Enum.KeyCode.W) then dir = dir + camCF.LookVector end
+    if keys:IsKeyDown(Enum.KeyCode.S) then dir = dir - camCF.LookVector end
+    if keys:IsKeyDown(Enum.KeyCode.A) then dir = dir - camCF.RightVector end
+    if keys:IsKeyDown(Enum.KeyCode.D) then dir = dir + camCF.RightVector end
+    local md = hum.MoveDirection
+    if md.Magnitude > 0.1 then
+        local rel = camCF:VectorToObjectSpace(md)
+        dir = dir + camCF.RightVector * rel.X + camCF.LookVector * (-rel.Z)
+    end
+    if keys:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0, 1, 0) end
+    if keys:IsKeyDown(Enum.KeyCode.LeftControl) or keys:IsKeyDown(Enum.KeyCode.LeftShift) then
+        dir = dir - Vector3.new(0, 1, 0)
+    end
+    bv.Velocity = dir.Magnitude > 0.1 and dir.Unit * Settings.flySpeed or Vector3.zero
+    bg.CFrame = camCF
+end
+
+local function autoCandy(r)
+    local best, bestDist = nil, CONFIG.autoCandyRadius
+    for obj in pairs(registry.candies) do
+        local part = basePartOf(obj)
+        if part and part.Parent then
+            local d = (part.Position - r.Position).Magnitude
+            if d < bestDist then bestDist = d; best = part end
+        end
+    end
+    if best then r.CFrame = best.CFrame + Vector3.new(0, 3, 0) end
+end
+
+local function autoInstantE(r)
+    local best, bestDist = nil, CONFIG.instantERadius
+    for prompt in pairs(registry.prompts) do
+        if prompt.Parent and prompt.Enabled then
+            local part = getPromptPart(prompt)
+            if part then
+                local d = (part.Position - r.Position).Magnitude
+                if d < bestDist then bestDist = d; best = prompt end
+            end
+        end
+    end
+    if best then activatePrompt(best) end
+end
+-- ========== MAIN LOOP ==========
+local lastAutoCandy, lastInstantE, lastNoclip = 0, 0, 0
+-- AutoFish runs on Heartbeat (not RenderStepped) so it keeps working when Roblox is unfocused/minimized.
+track(RunService.Heartbeat:Connect(function()
+    if not alive then return end
+    safeCall(updateAntiAfk, os.clock())
+    if fishLockedRoot then
+        if Features.AutoFish.enabled and CONFIG.autoFishLockOnSpot then
+            local lockedRoot = fishLockedRoot
+            if lockedRoot.Parent and root == lockedRoot and fishLockedSpot then
+                lockedRoot.Anchored = true
+                if (lockedRoot.Position - fishLockedSpot).Magnitude > 0.05 then
+                    lockedRoot.CFrame = CFrame.new(fishLockedSpot)
+                end
+            else
+                releaseFishSpotLock()
+            end
+        else
+            releaseFishSpotLock()
+        end
+    end
+    if not Features.AutoFish.enabled then return end
+    if fishPendingStartTeleport then
+        startAutoFishTeleport()
+    end
+    safeCall(updateAutoFish, os.clock())
+end))
+track(RunService.RenderStepped:Connect(function()
+    if not alive then return end
+    local now = os.clock()
+    if DebugFrame.Visible then safeCall(updateDebugCoords) end
+    local r = root
+    if not (r and r.Parent) then return end
+
+    if Features.Fly.enabled and bv and bg then
+        updateFly(r)
+    end
+
+    if Features.Follow.enabled then
+        local target = orbitTarget
+        local tr = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+        if tr and tr.Parent then
+            local angle = now * CONFIG.orbitSpeed
+            local offset = Vector3.new(math.cos(angle), 0, math.sin(angle)) * Settings.orbitRadius
+            r.CFrame = CFrame.new(
+                tr.Position + offset + Vector3.new(0, CONFIG.orbitHeight, 0),
+                tr.Position
+            )
+        else
+            setFeature("Follow", false)
+        end
+    end
+
+    if Features.SpeedHack.enabled and hum and hum.Parent
+        and not Features.Fly.enabled and not Features.Follow.enabled
+        and hum.WalkSpeed ~= Settings.speed then
+        hum.WalkSpeed = Settings.speed
+    end
+
+    if noclipActive and now - lastNoclip >= 0.15 then
+        lastNoclip = now
+        refreshNoclip()
+    end
+
+    if Features.AutoCandy.enabled and now - lastAutoCandy >= CONFIG.autoCandyInterval then
+        lastAutoCandy = now
+        if not Features.Fly.enabled and not Features.Follow.enabled then
+            autoCandy(r)
+        end
+    end
+
+    if Features.InstantE.enabled and now - lastInstantE >= CONFIG.instantEInterval then
+        lastInstantE = now
+        autoInstantE(r)
+    end
+end))
+
+task.spawn(function()
+    if not alive then return end
+    pcall(scanWorkspace)
+end)
+task.spawn(function()
+    while alive do
+        task.wait(CONFIG.pruneInterval)
+        if not alive then break end
+        pcall(pruneRegistry)
+    end
+end)
+
+track(Workspace.DescendantAdded:Connect(function(obj)
+    if alive then pcall(indexObject, obj) end
+end))
+local okDescRemoving, descRemovingSignal = pcall(function() return Workspace.DescendantRemoving end)
+if okDescRemoving and descRemovingSignal then
+    track(descRemovingSignal:Connect(function(obj)
+        if trackedObjects[obj] then removeIndexedObject(obj) end
+    end))
+end
+track(Players.PlayerAdded:Connect(function(plr)
+    if Features.PlayerESP.enabled then safeCall(applyPlayerESP, plr) end
+end))
+track(Players.PlayerRemoving:Connect(function(plr)
+    removePlayerESP(plr)
+end))
+-- ========== CHARACTER LIFECYCLE ==========
+track(player.CharacterAdded:Connect(function(c)
+    task.spawn(function()
+        if not alive or player.Character ~= c then return end
+        if not bindCharacter(c) then return end
+        if Features.Fly.enabled then
+            if not startFlyResources() then setFeature("Fly", false) end
+        end
+        if Features.Follow.enabled then
+            local target = orbitTarget
+            local hasTarget = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+            if hasTarget then
+                if hum then hum.PlatformStand = true end
+                lockPose(true)
+            else
+                setFeature("Follow", false)
+            end
+        end
+        if Features.SpeedHack.enabled and hum and not Features.Fly.enabled and not Features.Follow.enabled then
+            hum.WalkSpeed = Settings.speed
+        end
+    end)
+end))
+
+track(player.CharacterRemoving:Connect(function(c)
+    if c ~= char then return end
+    resetAutoFish()
+    stopFling()
+    if bv then pcall(function() bv:Destroy() end); bv = nil end
+    if bg then pcall(function() bg:Destroy() end); bg = nil end
+    if animatorConn then
+        pcall(function() animatorConn:Disconnect() end)
+        animatorConn = nil
+    end
+    noclipActive = false
+    char, hum, root = nil, nil, nil
+end))
+
+-- ========== CLEANUP ==========
+local function cleanup()
+    if not alive then return end
+    alive = false
+    releaseAntiAfkKey()
+    if introOverlay then
+        pcall(function() introOverlay:Destroy() end)
+        introOverlay = nil
+    end
+    resetAutoFish()
+    disconnectAll()
+    for obj, conn in pairs(trackedConns) do
+        pcall(function() conn:Disconnect() end)
+        trackedConns[obj] = nil
+    end
+    if animatorConn then
+        pcall(function() animatorConn:Disconnect() end)
+        animatorConn = nil
+    end
+    if flingSpin then pcall(function() flingSpin:Destroy() end); flingSpin = nil end
+    if bv then pcall(function() bv:Destroy() end); bv = nil end
+    if bg then pcall(function() bg:Destroy() end); bg = nil end
+    if hum then
+        pcall(function()
+            hum.PlatformStand = false
+            hum.WalkSpeed = baseWalkSpeed or 16
+        end)
+    end
+    noclipActive = false
+    clearPlayerESP()
+    clearTreeESP()
+    clearCandyESP()
+    clearCookieESP()
+    if ScreenGui then pcall(function() ScreenGui:Destroy() end) end
+    if shared[CLEANUP_KEY] == cleanup then shared[CLEANUP_KEY] = nil end
+end
+shared[CLEANUP_KEY] = cleanup
