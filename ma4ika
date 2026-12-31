@@ -1,3 +1,5 @@
+
+
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
@@ -1266,11 +1268,8 @@ Features.Fly = newFeature("Fly", function(on)
 end)
 Features.SpeedHack = newFeature("Speed Hack", function(on)
     if not hum then return true end
-    if on then
-        if not Features.Fly.enabled and not Features.Follow.enabled then hum.WalkSpeed = Settings.speed end
-    else
-        hum.WalkSpeed = baseWalkSpeed or 16
-    end
+    -- TPWalk: WalkSpeed не раздуваем, скорость даёт телепорт в updateTPWalk
+    hum.WalkSpeed = baseWalkSpeed or 16
     return true
 end)
 Features.Follow = newFeature("Follow", function(on)
@@ -2468,16 +2467,13 @@ end
 -- ========== BUILD UI ==========
 createSection("MAIN")
 createToggle("Fly", "Fly")
-createSlider("Speed", 40, 200, Settings.speed, function(v)
+createSlider("TPWalk Speed", 40, 200, Settings.speed, function(v)
     Settings.speed = v
-    if Features.SpeedHack.enabled and hum and not Features.Fly.enabled and not Features.Follow.enabled then
-        hum.WalkSpeed = v
-    end
 end)
 createSlider("Fly Speed", 80, 600, Settings.flySpeed, function(v)
     Settings.flySpeed = v
 end)
-createToggle("SpeedHack", "Speed Hack")
+createToggle("SpeedHack", "Speed Hack (TPWalk)")
 createInput("Player Name", "Имя игрока", function(text)
     Settings.playerName = text
     if Features.Follow.enabled then
@@ -2672,12 +2668,29 @@ local function autoInstantE(r)
     end
     if best then activatePrompt(best) end
 end
+
+-- TPWalk: скорость добавляется короткими шагами-телепортами по MoveDirection.
+-- WalkSpeed остаётся обычным (baseWalkSpeed), поэтому не срабатывают проверки WalkSpeed.
+local function updateTPWalk(dt: number)
+    if not Features.SpeedHack.enabled then return end
+    if Features.Fly.enabled or Features.Follow.enabled or fishLockedRoot then return end
+    local hr = root
+    if not (hr and hr.Parent and hum and hum.Parent) then return end
+    if hr.Anchored then return end
+    local md = hum.MoveDirection
+    local move = Vector3.new(md.X, 0, md.Z)
+    if move.Magnitude < 0.05 then return end
+    local step = math.min(math.clamp(dt, 0, 0.08) * Settings.speed, 8)
+    hr.CFrame = CFrame.new(hr.Position + move.Unit * step)
+end
+
 -- ========== MAIN LOOP ==========
 local lastAutoCandy, lastInstantE, lastNoclip = 0, 0, 0
 -- AutoFish runs on Heartbeat (not RenderStepped) so it keeps working when Roblox is unfocused/minimized.
-track(RunService.Heartbeat:Connect(function()
+track(RunService.Heartbeat:Connect(function(dt)
     if not alive then return end
     safeCall(updateAntiAfk, os.clock())
+    safeCall(updateTPWalk, dt)
     if fishLockedRoot then
         if Features.AutoFish.enabled and CONFIG.autoFishLockOnSpot then
             local lockedRoot = fishLockedRoot
@@ -2723,12 +2736,6 @@ track(RunService.RenderStepped:Connect(function()
         else
             setFeature("Follow", false)
         end
-    end
-
-    if Features.SpeedHack.enabled and hum and hum.Parent
-        and not Features.Fly.enabled and not Features.Follow.enabled
-        and hum.WalkSpeed ~= Settings.speed then
-        hum.WalkSpeed = Settings.speed
     end
 
     if noclipActive and now - lastNoclip >= 0.15 then
@@ -2794,8 +2801,8 @@ track(player.CharacterAdded:Connect(function(c)
                 setFeature("Follow", false)
             end
         end
-        if Features.SpeedHack.enabled and hum and not Features.Fly.enabled and not Features.Follow.enabled then
-            hum.WalkSpeed = Settings.speed
+        if Features.SpeedHack.enabled and hum then
+            hum.WalkSpeed = baseWalkSpeed or 16
         end
     end)
 end))
@@ -2851,3 +2858,4 @@ local function cleanup()
     if shared[CLEANUP_KEY] == cleanup then shared[CLEANUP_KEY] = nil end
 end
 shared[CLEANUP_KEY] = cleanup
+
